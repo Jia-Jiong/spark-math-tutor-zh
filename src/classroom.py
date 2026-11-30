@@ -1,3 +1,4 @@
+from src.vllm.isolated_engine import IsolatedEngine
 #####################################################################
 # Main Classroom Logic Class. Here is where the rollouts are created.
 #####################################################################
@@ -66,7 +67,7 @@ def read_template(path: str) -> Template:
 
 @lru_cache(maxsize=1)
 def get_tokenizer(tokenizer_to_use: str) -> AutoTokenizer:
-    return AutoTokenizer.from_pretrained(tokenizer_to_use)
+    return AutoTokenizer.from_pretrained(tokenizer_to_use, trust_remote_code=True)
 
 
 class Conversation:
@@ -442,7 +443,7 @@ class Conversation:
                 [
                     {
                         "role": "system",
-                        "content": "Please reason step by step, and put your final answer within \\boxed{}.",
+                        "content": self.generation_cfg.answer_scoring_instruction,
                     },
                     {"role": "user", "content": self.problem},
                     {"role": "assistant", "content": solution},
@@ -460,7 +461,7 @@ class Conversation:
                 [
                     {
                         "role": "system",
-                        "content": "Please reason step by step, and put your final answer within \\boxed{}.",
+                        "content": self.generation_cfg.answer_scoring_instruction,
                     },
                     {"role": "user", "content": self.problem},
                     {"role": "assistant", "content": solution},
@@ -610,7 +611,9 @@ class Classroom:
         self.reward_model_cfg = reward_model_cfg
         self.generation_cfg = generation_cfg
 
-        if self.teacher_model_cfg.use_openrouter:
+        if generation_cfg.isolated_rollout_python:
+            self.teacher_model = IsolatedEngine(generation_cfg.isolated_rollout_python, teacher_model_cfg, model_save_path)
+        elif self.teacher_model_cfg.use_openrouter:
             self.teacher_model = OpenRouterInference(
                 self.teacher_model_cfg.model_name_or_path
             )
@@ -639,7 +642,9 @@ class Classroom:
             )
         self.teacher_model.sleep()
 
-        if self.student_model_cfg.use_openrouter:
+        if generation_cfg.isolated_rollout_python:
+            self.student_model = IsolatedEngine(generation_cfg.isolated_rollout_python, student_model_cfg)
+        elif self.student_model_cfg.use_openrouter:
             self.student_model = OpenRouterInference(
                 self.student_model_cfg.model_name_or_path
             )
@@ -667,7 +672,9 @@ class Classroom:
             )
         self.student_model.sleep()
 
-        if self.judge_model_cfg.use_openrouter:
+        if generation_cfg.isolated_rollout_python:
+            self.judge_model = IsolatedEngine(generation_cfg.isolated_rollout_python, judge_model_cfg)
+        elif self.judge_model_cfg.use_openrouter:
             self.judge_model = OpenRouterInference(
                 self.judge_model_cfg.model_name_or_path
             )
@@ -744,7 +751,7 @@ class Classroom:
         )
 
         teacher_tokenizer = AutoTokenizer.from_pretrained(
-            generation_cfg.tokenizer_to_use
+            generation_cfg.tokenizer_to_use, trust_remote_code=True
         )
         thinking_tokens = teacher_tokenizer.encode("<think>", add_special_tokens=False)
 

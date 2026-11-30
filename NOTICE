@@ -1,0 +1,11 @@
+Third-party attribution
+
+PedagogicalRL
+David Dinucu-Jianu, Jakub Macina, Nico Daheim, Ido Hakimi,
+Iryna Gurevych, Mrinmaya Sachan and contributors
+https://github.com/eth-lre/PedagogicalRL/tree/82178e3b621af00bb8b98d278129d918e520b092
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+This distribution adds Spark model integration, Chinese data screening
+and tutor evaluation, and revises the project documentation.

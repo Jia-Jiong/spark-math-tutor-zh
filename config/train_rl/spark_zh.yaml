@@ -1,0 +1,39 @@
+defaults:
+  - 7b
+  - _self_
+
+teacher_model:
+  attn_implementation: eager
+  model_name_or_path: ${oc.env:SPARK_TEACHER,XHToken/Spark-X2.6-4B}
+student_model:
+  model_name_or_path: ${oc.env:SPARK_STUDENT,Qwen/Qwen3-4B-Instruct-2507}
+judge_model:
+  model_name_or_path: ${oc.env:SPARK_TRAIN_JUDGE,Qwen/Qwen2.5-14B-Instruct-AWQ}
+dataset:
+  train_datasets:
+    - name_or_path: ${oc.env:TUTORRL_ZH_TRAIN_DIR}
+      split: train
+      ratio: 1.0
+train:
+  max_steps: 300
+generation:
+  answer_scoring_instruction: 请逐步作答，把最终数值放入 \boxed{}。
+  tokenizer_to_use: ${teacher_model.model_name_or_path}
+  isolated_rollout_python: ${oc.env:TUTORRL_ROLLOUT_PYTHON}
+  ignore_rejected_judge: true
+  use_thinking: false
+  force_thinking: false
+  teacher_prompt_path: prompt_templates/zh/teacher_prompt.txt
+  student_attempt_prompt_path: prompt_templates/zh/student_attempt_prompt.txt
+  student_initial_attempt_prompt_path: prompt_templates/zh/student_initial_attempt_prompt.txt
+  initial_attempt_wrapper_prompt_path: prompt_templates/zh/initial_attempt_wrapper_prompt.txt
+  student_final_prompt_path: prompt_templates/zh/student_final_prompt.txt
+  student_names: [小林, 小周, 小陈, 小王, 小李, 小刘, 小张, 小徐, null]
+  student_personas_prompts_paths:
+    simple_student: prompt_templates/zh/simple_student.txt
+  judges_rules_prompts_paths:
+    does_not_leak_answer: prompt_templates/zh/does_not_leak_answer.txt
+    follows_pedagogical_values: prompt_templates/zh/follows_pedagogical_values.txt
+logging:
+  wandb: false
+  run_group: spark_zh

@@ -1,4 +1,5 @@
 import requests
+from src.utils.spark_template import is_spark
 from typing import List
 from vllm import RequestOutput, CompletionOutput
 from transformers import PreTrainedTokenizer
@@ -32,6 +33,7 @@ def sample_conversations(
     response_list = response.json()
     results: list[str] = [item for item in response_list]
 
+    template_args = {"enable_thinking": False} if is_spark(tokenizer) else {}
     request_outputs = []
     for i in range(0, len(results)):
         request_output = RequestOutput(
@@ -40,8 +42,8 @@ def sample_conversations(
             outputs=[
                 CompletionOutput(
                     index=0,
-                    text=tokenizer.apply_chat_template(results[i], tokenize=False),
-                    token_ids=tokenizer.apply_chat_template(results[i], tokenize=True),
+                    text=tokenizer.apply_chat_template(results[i], tokenize=False, **template_args),
+                    token_ids=tokenizer.apply_chat_template(results[i], tokenize=True, **template_args),
                     cumulative_logprob=0.0,
                     logprobs=[],
                 )

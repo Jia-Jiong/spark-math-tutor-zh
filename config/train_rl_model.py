@@ -39,6 +39,7 @@ class ModelvLLMConfig:
 
 @dataclass
 class TeacherModelConfig:
+    attn_implementation: str = "flash_attention_2"
     model_name_or_path: str = "Qwen/Qwen2.5-7B-Instruct"
     use_openrouter: bool = False
     use_gemini: bool = False
@@ -113,6 +114,9 @@ class GenerationConfig:
 
     # Reward config
     extra_penalty_for_rejected_judges: float = 0.25
+
+    answer_scoring_instruction: str = r"Please reason step by step, and put your final answer within \boxed{}."
+    isolated_rollout_python: Optional[str] = None
 
     # Server settings
     server_port: int = 8005

@@ -77,6 +77,7 @@ from trl.trainer.utils import (
 from vllm import RequestOutput
 from src.utils.utils import incremental_state_dict
 from src.vllm.client import sample_conversations, wait_batch
+from src.utils.spark_template import START, BOT, END, is_spark, teacher_mask
 from src.utils.shared_memory import create_shared_state_dict, get_shareable_version
 from src.utils.utils import init_logger, _ForwardRedirection
 from src.grpo.config import ClassroomGRPOConfig
@@ -492,6 +493,15 @@ class ClassroomGRPOTrainer(Trainer):
     # Mask user turns, used for multi-turn RL Training
     ####################################################################################
     def _compute_assistant_mask(self, input_ids):
+
+        if is_spark(self.processing_class):
+            tok = self.processing_class
+            header = tok.encode(START + BOT + "</think>", add_special_tokens=False)
+            start, end = tok.convert_tokens_to_ids([START, END])
+            seqs = input_ids.tolist()
+            masks = ([teacher_mask(seq, header, start, end) for seq in seqs]
+                     if input_ids.ndim == 2 else teacher_mask(seqs, header, start, end))
+            return input_ids.new_tensor(masks)
 
         if "llama" in self.model_name_or_path.lower():
             # Llama-3 chat-template tokens
