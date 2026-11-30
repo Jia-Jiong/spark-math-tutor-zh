@@ -1,0 +1,9 @@
+defaults:
+  - spark_zh
+  - _self_
+generation:
+  number_judge_attempts: 0
+  extra_penalty_for_rejected_judges: 0.0
+logging:
+  wandb_run_name: spark_grpo_zero
+  save_dir: checkpoints/spark_grpo_zero

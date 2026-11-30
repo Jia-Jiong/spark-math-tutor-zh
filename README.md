@@ -1,3 +1,19 @@
+# Spark 中文数学辅导 · TutorRL
+
+以 Spark-X2.6-4B 为教师、Qwen3-4B-Instruct-2507 为模拟学生，比较官方教师、无教学惩罚的 GRPO 和带教学惩罚的 TutorRL。三组共用 SocraticMATH 中文教师回复评测。详细的数据划分、筛题口径和训练入口见[中文实验计划](docs/tutorrl-zh.md)。本项目基于[原作者的 TutorRL 实现](https://github.com/eth-lre/PedagogicalRL)。
+
+## 服务器上运行
+
+在 Linux GPU 主机上将本仓库克隆为 `PedagogicalRL`。把已准备的 `datasets/tutorrl_zh_mixed_v2` 放在仓库的同级目录。筛题读取其中的 `candidates.jsonl` 和 `manifest.json`，评测读取同目录的 `socraticmath.scored.jsonl`。模型和第三方数据独立部署。安装支持 Qwen3 的 vLLM V1 后，以下命令使用四个独立的学生模型副本完成 256 道分层试筛。
+
+```bash
+git clone --branch spark-grpo https://github.com/Jia-Jiong/spark-tutorrl-zh.git PedagogicalRL
+cd PedagogicalRL
+python tutorrl_zh_data.py screen --fast --replicas 4 --pilot-per-stratum 32
+```
+
+后续更新在仓库目录执行 `git pull --ff-only`。筛题缓存保存在同级数据目录，可跨代码拉取续跑。下方保留 TutorRL 原作者的项目说明。
+
 # 👨‍🏫 From Problem-Solving to Teaching Problem-Solving  
 ### *Aligning LLMs with Pedagogy using Reinforcement Learning*
 **What if your LLM could teach—rather than just answer?**  
