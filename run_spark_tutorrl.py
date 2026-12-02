@@ -30,6 +30,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arm", choices=["spark_grpo_zero", "spark_tutorrl"])
     parser.add_argument(
+        "--screen-dir",
+        type=Path,
+        help="Completed bilingual eight-attempt screening directory",
+    )
+    parser.add_argument(
         "--smoke", action="store_true", help="One update in a separate output directory"
     )
     args = parser.parse_args()
@@ -47,7 +52,35 @@ def main():
         env.get("TUTORRL_ZH_TRAIN_DIR", DATA / BANK_NAME / "train")
     ).resolve()
     smoke_data = None
-    if args.smoke:
+    if args.screen_dir:
+        from fullscreen.bank import lock
+        from fullscreen.inference import model_spec
+
+        screen_dir = args.screen_dir.resolve()
+        result = json.loads((screen_dir / "complete.json").read_text())
+        protocol = json.loads((screen_dir / "protocol.json").read_text())
+        frozen = lock()
+        screened = screen_dir / "train_10000.jsonl"
+        if (
+            not result["complete"]
+            or result["train"] < 1
+            or result["screened"] != frozen["count"]
+            or protocol["bank"] != frozen["bank_sha256"]
+            or protocol["samples"] != {"student": 8, "spark": 1}
+            or protocol["revisions"]
+            != {r: model_spec(r)["revision"] for r in ("student", "spark")}
+            or file_hash(screened) != result["files"]["train_10000.jsonl"]
+        ):
+            parser.error(
+                "The bilingual training export does not match the completed screening run"
+            )
+        smoke_data = tempfile.TemporaryDirectory(prefix="spark-screened-train-")
+        train_dir = Path(smoke_data.name)
+        if args.smoke:
+            write_rows(train_dir / "train.jsonl", list(islice(rows(screened), 16)))
+        else:
+            (train_dir / "train.jsonl").symlink_to(screened)
+    elif args.smoke:
         smoke_data = tempfile.TemporaryDirectory(prefix="spark-tutorrl-smoke-")
         train_dir = Path(smoke_data.name)
         sample = list(islice(rows(DATA / BANK_NAME / "candidates.jsonl"), 16))
@@ -57,7 +90,7 @@ def main():
     if not (train_dir / "train.jsonl").is_file():
         parser.error(f"The screened train file is missing in {train_dir}")
     revisions = json.loads((ROOT / "config/spark/revisions.json").read_text())
-    if not args.smoke:
+    if not args.smoke and not args.screen_dir:
         registry = json.loads((train_dir.parent / "splits.json").read_text())
         split = registry["splits"]["train"]
         bank = json.loads((train_dir.parent / "manifest.json").read_text())
@@ -81,7 +114,7 @@ def main():
     env["TUTORRL_ZH_TRAIN_DIR"] = str(train_dir)
     for key, model in [
         ("SPARK_TEACHER", "XHToken/Spark-X2.6-4B"),
-        ("SPARK_STUDENT", "Qwen/Qwen3-4B-Instruct-2507"),
+        ("SPARK_STUDENT", "Qwen/Qwen3.5-2B" if args.screen_dir else STUDENT),
         ("SPARK_TRAIN_JUDGE", "Qwen/Qwen2.5-14B-Instruct-AWQ"),
     ]:
         if key not in env:

@@ -1,0 +1,58 @@
+{
+  "english_four_attempt_projection": 18813,
+  "english_strata": [
+    {
+      "source": "BigMath",
+      "origin_group": "orca",
+      "scheduled": 26000,
+      "pilot": 32,
+      "mixed": 9
+    },
+    {
+      "source": "BigMath",
+      "origin_group": "other",
+      "scheduled": 16000,
+      "pilot": 38,
+      "mixed": 6
+    },
+    {
+      "source": "DAPO",
+      "origin_group": "other",
+      "scheduled": 4000,
+      "pilot": 11,
+      "mixed": 3
+    },
+    {
+      "source": "DeepMath",
+      "origin_group": "other",
+      "scheduled": 7000,
+      "pilot": 25,
+      "mixed": 3
+    },
+    {
+      "source": "DeepScaleR",
+      "origin_group": "other",
+      "scheduled": 4000,
+      "pilot": 11,
+      "mixed": 3
+    },
+    {
+      "source": "NuminaMath",
+      "origin_group": "orca",
+      "scheduled": 21000,
+      "pilot": 23,
+      "mixed": 6
+    },
+    {
+      "source": "NuminaMath",
+      "origin_group": "other",
+      "scheduled": 12000,
+      "pilot": 76,
+      "mixed": 3
+    }
+  ],
+  "measured_questions": 256,
+  "student_attempts": 4,
+  "budget_replay": 2048,
+  "estimated_chinese_yield": null
+}

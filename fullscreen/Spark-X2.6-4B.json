@@ -1,0 +1,121 @@
+{
+  "revision": "64ca8f2a295b8ceb2757b9d4749a6558c4759e5b",
+  "repo": "XHToken/Spark-X2.6-4B",
+  "files": [
+    {
+      "rfilename": "LICENSE",
+      "blobId": "b7456707c547e5df6a88ee0255ad9c422ac52f9b",
+      "size": 11338
+    },
+    {
+      "rfilename": "chat_template.jinja",
+      "blobId": "f0a835ddcab00f6a2cd0bbe977fe5123f451259a",
+      "size": 5717
+    },
+    {
+      "rfilename": "config.json",
+      "blobId": "2c6a1864a9dbd661704d7699f17adbc186547687",
+      "size": 2035
+    },
+    {
+      "rfilename": "configuration_spark.py",
+      "blobId": "cca611a0302679df685ca442d21c2756884aa47e",
+      "size": 4329
+    },
+    {
+      "rfilename": "generation_config.json",
+      "blobId": "d47d113162317c2d4338dd7f0727663b6aa9fb57",
+      "size": 281
+    },
+    {
+      "rfilename": "merges.txt",
+      "blobId": "3f921c3aed6a693e3dcfd15b7171467fcade71b3",
+      "size": 1567883
+    },
+    {
+      "rfilename": "model-00001-of-00005.safetensors",
+      "blobId": "6931575797f91477d6146a659efc899ecb10c61e",
+      "size": 1982449560,
+      "lfs": {
+        "sha256": "9ba8a59a47ce4197d5c749c76c04272e0b4b880747b31b9167a82d8757e90665",
+        "size": 1982449560,
+        "pointerSize": 135
+      }
+    },
+    {
+      "rfilename": "model-00002-of-00005.safetensors",
+      "blobId": "8b089fa769c5dc6d97597c3cbb7cf43c037b5d95",
+      "size": 1993132424,
+      "lfs": {
+        "sha256": "f0cad973670dda858a177d62a1845f9ec3c3e2a7a1cdbd34f98ab6789fbd452d",
+        "size": 1993132424,
+        "pointerSize": 135
+      }
+    },
+    {
+      "rfilename": "model-00003-of-00005.safetensors",
+      "blobId": "473a4954bc8277d8a0c329d76a547850fb9c7765",
+      "size": 1993225080,
+      "lfs": {
+        "sha256": "479c8aecd24d1d4c6c2243541b36acc6a84df4c0706a7ccaacda748eac46b8e8",
+        "size": 1993225080,
+        "pointerSize": 135
+      }
+    },
+    {
+      "rfilename": "model-00004-of-00005.safetensors",
+      "blobId": "b9b4aca04f7a30448f0c477abfac9345b1807794",
+      "size": 1993132448,
+      "lfs": {
+        "sha256": "766cd843c58676b0be533b465368a76f574f36bea074f4d16f7e37d910423d08",
+        "size": 1993132448,
+        "pointerSize": 135
+      }
+    },
+    {
+      "rfilename": "model-00005-of-00005.safetensors",
+      "blobId": "d2638ca7b017096414c681fcce955a51ae62b38e",
+      "size": 262252896,
+      "lfs": {
+        "sha256": "e2cb22cc6aa1dccdc30042170841058a1a8cffb7e9eb57356c86ae14fc4ca0e3",
+        "size": 262252896,
+        "pointerSize": 134
+      }
+    },
+    {
+      "rfilename": "model.safetensors.index.json",
+      "blobId": "065dd034896142c54055eec0961b99fd15f304ca",
+      "size": 24133
+    },
+    {
+      "rfilename": "modeling_spark.py",
+      "blobId": "4e48c7a98111e2a8457970fad0361db3404c154f",
+      "size": 19418
+    },
+    {
+      "rfilename": "special_tokens_map.json",
+      "blobId": "9a77af52dba6347730c06368baa133534a2ac129",
+      "size": 156
+    },
+    {
+      "rfilename": "tokenizer.json",
+      "blobId": "59e23a7cec1b1f11068e98f357cd441e8dad4a6e",
+      "size": 10115786,
+      "lfs": {
+        "sha256": "710cce15cf3565674c499f9413997c6e8101f2bdd96245cff8f0311fb501248c",
+        "size": 10115786,
+        "pointerSize": 133
+      }
+    },
+    {
+      "rfilename": "tokenizer_config.json",
+      "blobId": "3744e6bd35bf786fb626752b2594dd483a7a4aa5",
+      "size": 5841
+    },
+    {
+      "rfilename": "vocab.json",
+      "blobId": "9cca33b9d8dc48d4fe1ae44743b0b7c1df5bf0c1",
+      "size": 3032795
+    }
+  ]
+}

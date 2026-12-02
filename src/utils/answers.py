@@ -33,7 +33,7 @@ def extract_answer(solution):
                     end_index = i
                     break
 
-    if end_index <= start_index:
+    if stack or end_index <= start_index:
         return None  # No matching closing brace found
 
     return solution[start_index:end_index]

@@ -1,0 +1,7 @@
+vllm==0.17.1
+torch==2.10.0
+transformers==4.57.1
+accelerate>=1,<2
+pyarrow>=16
+sentencepiece
+einops

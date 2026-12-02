@@ -1,0 +1,192 @@
+{
+  "count": 100000,
+  "bank_sha256": "11eb2a8896a329b52fffaafca655bdc8cacac012b31e97c58365f7bcab8295b0",
+  "recipe_sha256": "161d379d5e766f3a6915335631d736af6daba69aa2d9f80c62af361648645c9a",
+  "files": [
+    {
+      "name": "train.ape.json",
+      "url": "https://api.github.com/repos/Chenny0808/ape210k/git/blobs/6713c82ee3b593c92ce9f8420e38911253fdc3ea",
+      "sha256": "a6dbbfca3d74b26a74207243a7a29db87f621a8f514b66e72185a495c514efd9",
+      "column": "original_text",
+      "format": "jsonl",
+      "source": "ape210k",
+      "lang": "zh"
+    },
+    {
+      "name": "train17k.json",
+      "url": "https://api.github.com/repos/QinJinghui/NS-Solver/git/blobs/25761629b3116f6c893755df9658bddaaa4f077b",
+      "sha256": "b7785b098bd3da5adf972c293f7743b109aa27b21cce5265efa331eef275f2e2",
+      "column": "raw_text",
+      "format": "array",
+      "source": "cm17k",
+      "lang": "zh"
+    },
+    {
+      "name": "math23k_train.json",
+      "url": "https://api.github.com/repos/SCNU203/Math23k/git/blobs/c75bed56d6ecf206b779b6083bd0e41150722efe",
+      "sha256": "1d39158aa46dbe6a84b06c5e81dc42bf67435ec7acd93f579202fc318b189322",
+      "column": "original_text",
+      "format": "seven_lines",
+      "source": "math23k",
+      "lang": "zh"
+    },
+    {
+      "name": "OpenR1-BigMath-train-00000-of-00001.parquet",
+      "url": "https://huggingface.co/datasets/open-r1/Big-Math-RL-Verified-Processed/resolve/c79efbb6d3b75e3a2bcc27a5c569119918132345/all/train-00000-of-00001.parquet",
+      "sha256": "db6d8ea52ec4b9bd0bdfc1a2ce38874a95a193cd467e6858c4fecea3db08cbb0",
+      "column": "prompt",
+      "format": "parquet",
+      "source": "BigMath",
+      "lang": "en"
+    },
+    {
+      "name": "NuminaMath-train-00000-of-00003.parquet",
+      "url": "https://huggingface.co/datasets/project-numina/NuminaMath-1.5/resolve/1b05109f9e5c1ad06c0663519502416c30b300f8/data/train-00000-of-00003.parquet",
+      "sha256": "1e37cedcc5104c0d5a9afbf8b26328a59d7005cd37c2bd08352419f5f0e03214",
+      "column": "problem",
+      "format": "parquet",
+      "source": "NuminaMath",
+      "lang": "en"
+    },
+    {
+      "name": "NuminaMath-train-00001-of-00003.parquet",
+      "url": "https://huggingface.co/datasets/project-numina/NuminaMath-1.5/resolve/1b05109f9e5c1ad06c0663519502416c30b300f8/data/train-00001-of-00003.parquet",
+      "sha256": "bc48fdddc1ab4e559727ad4f1f03b0263785c1c16b7964fb885fba07e18d6a39",
+      "column": "problem",
+      "format": "parquet",
+      "source": "NuminaMath",
+      "lang": "en"
+    },
+    {
+      "name": "NuminaMath-train-00002-of-00003.parquet",
+      "url": "https://huggingface.co/datasets/project-numina/NuminaMath-1.5/resolve/1b05109f9e5c1ad06c0663519502416c30b300f8/data/train-00002-of-00003.parquet",
+      "sha256": "951aa899fe2a1b64f5b40c6636372d35b9db4f0b9c922e874d4bf357db64da66",
+      "column": "problem",
+      "format": "parquet",
+      "source": "NuminaMath",
+      "lang": "en"
+    },
+    {
+      "name": "DAPO-English-train-00000-of-00001.parquet",
+      "url": "https://huggingface.co/datasets/open-r1/DAPO-Math-17k-Processed/resolve/31dd309567e3da778038cc87d868b6097a3ccf68/en/train-00000-of-00001.parquet",
+      "sha256": "40f672fe8b6dbeee953ae5acc75a38e99144e682450e07c625c87c734ec76285",
+      "column": "prompt",
+      "format": "parquet",
+      "source": "DAPO",
+      "lang": "en"
+    },
+    {
+      "name": "DeepScaleR-deepscaler.json",
+      "url": "https://huggingface.co/datasets/agentica-org/DeepScaleR-Preview-Dataset/resolve/b6ae8c60f5c1f2b594e2140b91c49c9ad0949e29/deepscaler.json",
+      "sha256": "4e9e7b18248d982b4498a54a6bdb37b1bb653cf5f77bc309fa67a6c2533c8ba4",
+      "column": "problem",
+      "format": "array",
+      "source": "DeepScaleR",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00000-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00000-of-00010.parquet",
+      "sha256": "d6412432f30425e848a224dc641e681eb1ed51b970d52536eda7daefc01d8c8b",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00001-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00001-of-00010.parquet",
+      "sha256": "eef9d3012456239eb0f4cd462ac7bebb7d6c4f675c41329c680ef8a506ded512",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00002-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00002-of-00010.parquet",
+      "sha256": "20e4dc6527d94c2057a9b727f8b58994395de602e284b3294f7d2451f75d681a",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00003-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00003-of-00010.parquet",
+      "sha256": "c5b20135f93e7890da191973ad77d88e67c95144ccc169ec592489f044e7c38a",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00004-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00004-of-00010.parquet",
+      "sha256": "4153e531d78ca278d2e12e6d08099b66126b26b99ca6a92b3d6f95c156818749",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00005-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00005-of-00010.parquet",
+      "sha256": "110586bdc6f35b0434bccbd582f1e97e8328da0752ccd36590a50178885f0360",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00006-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00006-of-00010.parquet",
+      "sha256": "e39c00ed42a6a1af74ddc042840884a59adcb9139a23f535e399ddf0c292ef76",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00007-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00007-of-00010.parquet",
+      "sha256": "fdeb213b5c2d0bb50f1081ae48b7ce4fa38147efe623de5d6d836a32f4044dad",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00008-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00008-of-00010.parquet",
+      "sha256": "d8e5b1417f0364312896d259efbea0600c1fac22eacb2f71187c5b0e9704f388",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    },
+    {
+      "name": "DeepMath-train-00009-of-00010.parquet",
+      "url": "https://huggingface.co/datasets/zwhe99/DeepMath-103K/resolve/5cf055d1fe3d7a2eb19719ac020211469736ae44/data/train-00009-of-00010.parquet",
+      "sha256": "67639c6620cabce348e91c2cc331c4877307ed1a5d8fbd1c0d7dcca561cea8df",
+      "column": "question",
+      "format": "parquet",
+      "source": "DeepMath",
+      "lang": "en"
+    }
+  ],
+  "by_source": {
+    "BigMath": 42000,
+    "DAPO": 4000,
+    "DeepScaleR": 4000,
+    "ape210k": 5500,
+    "cm17k": 3000,
+    "NuminaMath": 33000,
+    "DeepMath": 7000,
+    "math23k": 1500
+  },
+  "by_language": {
+    "en": 90000,
+    "zh": 10000
+  }
+}
