@@ -1,6 +1,7 @@
 """Bound score-matrix memory in the released Spark trainer's eager attention."""
 
 from functools import wraps
+import os
 import sys
 from types import SimpleNamespace
 
@@ -51,6 +52,67 @@ def _bounded_attention(original, repeat_kv):
     return forward
 
 
+
+def _rope_tiles(x, max_float32_bytes):
+    batch, heads, tokens, width = x.shape
+    head_tokens = max(1, max_float32_bytes // (4 * batch * width))
+    head_step = min(heads, head_tokens)
+    token_step = max(1, head_tokens // head_step)
+    for h in range(0, heads, head_step):
+        for t in range(0, tokens, token_step):
+            yield slice(h, h + head_step), slice(t, t + token_step)
+
+
+def _positions(table, tokens):
+    return table if table.size(0) == 1 else table[tokens]
+
+
+class _TiledRotary(torch.autograd.Function):
+    """Apply the released forward per tile and its transpose to the input gradient."""
+    @staticmethod
+    def forward(ctx, x, cos, sin, original, max_float32_bytes):
+        ctx.save_for_backward(cos, sin)
+        ctx.max_float32_bytes = max_float32_bytes
+        result = torch.empty_like(x)
+        for h, t in _rope_tiles(x, max_float32_bytes):
+            result[:, h, t, :] = original(x[:, h, t, :], _positions(cos, t), _positions(sin, t))
+        return result
+
+    @staticmethod
+    def backward(ctx, grad):
+        cos, sin = ctx.saved_tensors
+        width = cos.size(-1)
+        half = width // 2
+        dx = torch.empty_like(grad)
+        for h, t in _rope_tiles(grad, ctx.max_float32_bytes):
+            g = grad[:, h, t, :]
+            c, s = _positions(cos, t), _positions(sin, t)
+            # rotate_half([a,b]) = [-b,a]. Apply the transposed 2x2 rotation,
+            # keeping distinct trig coefficients for the two halves.
+            ga, gb = g[..., :half].float(), g[..., half:width].float()
+            block = dx[:, h, t, :]
+            block[..., :half] = ga * c[..., :half] + gb * s[..., half:]
+            block[..., half:width] = gb * c[..., half:] - ga * s[..., :half]
+            block[..., width:] = g[..., width:]
+        return dx, None, None, None, None
+
+
+def _bounded_rotary(original, max_float32_bytes=8 * 1024 * 1024):
+    @wraps(original)
+    def forward(x, cos, sin):
+        # The released Spark tables are constants computed from cache positions.
+        # Retain native autograd for callers that differentiate the tables.
+        if (x.numel() * 4 <= max_float32_bytes or x.ndim != 4 or
+                x.dtype not in (torch.bfloat16, torch.float16, torch.float32) or
+                cos.requires_grad or sin.requires_grad or cos.ndim != 2 or sin.ndim != 2 or
+                cos.size(-1) != sin.size(-1) or cos.size(-1) % 2 or
+                cos.size(-1) > x.size(-1) or cos.size(0) not in (1, x.size(2)) or
+                sin.size(0) not in (1, x.size(2))):
+            return original(x, cos, sin)
+        return _TiledRotary.apply(x, cos, sin, original, max_float32_bytes)
+    return forward
+
+
 def enable_bounded_spark_training(model, workspace_bytes=256 * 1024 * 1024):
     if model.config.model_type != "spark2_5":
         return
@@ -60,5 +122,11 @@ def enable_bounded_spark_training(model, workspace_bytes=256 * 1024 * 1024):
         wrapper = _bounded_attention(implementation.eager_attention_forward, implementation.repeat_kv)
         wrapper._spark_training_wrapper = True
         implementation.eager_attention_forward = wrapper
+    if (os.getenv("SPARK_FORMAL_RESUME") == "1" and
+            int(os.getenv("SPARK_OOM_RETRY_LEVEL", "0")) > 0 and
+            not getattr(implementation.apply_rotary_pos_emb, "_spark_training_wrapper", False)):
+        rope = _bounded_rotary(implementation.apply_rotary_pos_emb)
+        rope._spark_training_wrapper = True
+        implementation.apply_rotary_pos_emb = rope
     for layer in layers:
         layer.self_attn._spark_train_attention_bytes = workspace_bytes

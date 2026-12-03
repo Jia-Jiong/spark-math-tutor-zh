@@ -58,12 +58,17 @@ def configure_formal_zero_retry(trainer):
                 or getattr(getattr(optimizer, "args", None), "optim_bits", None) != 8
             ):
                 raise RuntimeError("The initialized DeepSpeed engine differs from the requested OOM retry")
+            if level == 2:
+                # Trainer enables checkpointing again before constructing its engine.
+                from src.grpo.checkpoint_memory import enable_spark_checkpoint_offload
+
+                enable_spark_checkpoint_offload(engine.module)
             if state.is_world_process_zero:
                 logging.getLogger(__name__).warning(
                     "Active policy ZeRO retry level=%d reduce_bucket=%d prefetch_bucket=%d "
-                    "parameter_device=%s optimizer=%s",
+                    "parameter_device=%s optimizer=%s decoder_residual_offload=%s",
                     level, resolved.reduce_bucket_size, resolved.prefetch_bucket_size,
-                    device, type(optimizer).__name__,
+                    device, type(optimizer).__name__, level == 2,
                 )
 
     trainer.add_callback(VerifyEngine())
