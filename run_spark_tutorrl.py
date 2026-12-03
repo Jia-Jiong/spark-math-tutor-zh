@@ -156,7 +156,7 @@ def main():
     classroom_env = dict(env, CUDA_VISIBLE_DEVICES=env.get("SPARK_CLASSROOM_GPUS", env.get("CUDA_VISIBLE_DEVICES", "")))
     # Variable-length GRPO microbatches can fragment the trainer's allocator.
     # vLLM sleep mode uses its own CUDA memory pool in the separate classroom.
-    if env.get("SPARK_FORMAL_RESUME") == "1" and int(env.get("SPARK_OOM_RETRY_LEVEL", "0")) > 0:
+    if env.get("SPARK_FORMAL_RESUME") == "1" and int(env.get("SPARK_TRAIN_MEMORY_LEVEL", "0")) > 0:
         options = [opt for opt in env.get("PYTORCH_CUDA_ALLOC_CONF", "").split(",")
                    if opt and not opt.startswith("expandable_segments:")]
         env["PYTORCH_CUDA_ALLOC_CONF"] = ",".join([*options, "expandable_segments:True"])

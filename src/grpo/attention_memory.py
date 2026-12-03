@@ -123,7 +123,7 @@ def enable_bounded_spark_training(model, workspace_bytes=256 * 1024 * 1024):
         wrapper._spark_training_wrapper = True
         implementation.eager_attention_forward = wrapper
     if (os.getenv("SPARK_FORMAL_RESUME") == "1" and
-            int(os.getenv("SPARK_OOM_RETRY_LEVEL", "0")) > 0 and
+            int(os.getenv("SPARK_TRAIN_MEMORY_LEVEL", "0")) > 0 and
             not getattr(implementation.apply_rotary_pos_emb, "_spark_training_wrapper", False)):
         rope = _bounded_rotary(implementation.apply_rotary_pos_emb)
         rope._spark_training_wrapper = True

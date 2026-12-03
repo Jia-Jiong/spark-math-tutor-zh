@@ -69,7 +69,7 @@ EOF
     export SPARK_CLASSROOM_GPUS=0,1,2,3
     # Two independent streams of teacher trajectories, each fitting across two cards.
     export SPARK_NATIVE_REPLICAS=2 SPARK_CLASSROOM_SHARDS=2 SPARK_NATIVE_BATCH=8
-    export SPARK_REF_CPU_OFFLOAD=1
+    export SPARK_REF_CPU_OFFLOAD=1 SPARK_TRAIN_MEMORY_LEVEL=2
     export SPARK_NATIVE_TEACHER_PYTHON="$TRAIN_PYTHON"
     export TUTORRL_ROLLOUT_PYTHON="$root/mixed-screen/venv/bin/python"
     export SPARK_FORMAL_RESUME=1 DS_SKIP_CUDA_CHECK=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
@@ -84,8 +84,6 @@ EOF
     trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
     for arm in spark_tutorrl spark_grpo_zero base; do
       [[ ! -e "$run/$arm.finished" ]] || continue
-      SPARK_OOM_RETRY_LEVEL=$(python3 "$code/scripts/formal_recovery.py" level "$run" "$code")
-      export SPARK_OOM_RETRY_LEVEL
       echo "$(date -Is) $phase START $arm training=$CUDA_VISIBLE_DEVICES classroom=$SPARK_CLASSROOM_GPUS"
       bash scripts/run_evaluated_arm.sh "$arm"
       touch "$run/$arm.finished"

@@ -43,10 +43,6 @@ def main(command, run, code):
     point = position(run, code)
     same = data.get("position") == point
     failures = data.get("failures", 0) if same else 0
-    level = data.get("oom_level", 0) if same else 0
-    if command == "level":
-        print(level)
-        return 0
     if command == "allow":
         if failures > MAX_RETRIES:
             print("Automatic retries exhausted at", point, flush=True)
@@ -63,7 +59,7 @@ def main(command, run, code):
     reason, oom = last_failure(run / "logs" / "four.log")
     failures += 1
     event = dict(time=datetime.now().astimezone().isoformat(timespec="seconds"),
-                 position=point, failures=failures, oom_level=min(2, level + int(oom)),
+                 position=point, failures=failures, cuda_out_of_memory=oom,
                  result=result, exit_status=os.environ.get("EXIT_STATUS"), reason=reason,
                  will_retry=failures <= MAX_RETRIES and point != ["finished"])
     entry = json.dumps(event, ensure_ascii=False)

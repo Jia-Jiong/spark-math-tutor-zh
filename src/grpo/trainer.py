@@ -251,7 +251,10 @@ class ClassroomGRPOTrainer(Trainer):
         optimizers: tuple[
             Optional[torch.optim.Optimizer], Optional[torch.optim.lr_scheduler.LambdaLR]
         ] = (None, None),
+        loss_normalization_group_size: Optional[int] = None,
     ):
+        self.loss_normalization_group_size = loss_normalization_group_size
+        self._verified_microbatch = False
         ################################################################################
         # Checks
         ################################################################################
@@ -680,7 +683,7 @@ class ClassroomGRPOTrainer(Trainer):
         )
         trim_right = (
             chunk_spark_head and os.environ.get("SPARK_FORMAL_RESUME") == "1"
-            and int(os.environ.get("SPARK_OOM_RETRY_LEVEL", "0")) > 0
+            and int(os.environ.get("SPARK_TRAIN_MEMORY_LEVEL", "0")) > 0
             and logits_to_keep == input_ids.size(1) - 1 and logits_to_keep > 0
         )
         for i in range(0, input_ids.size(0), batch_size):
@@ -981,6 +984,10 @@ class ClassroomGRPOTrainer(Trainer):
         logits_to_keep = completion_ids.size(1) - 1
 
         batch_size = self.args.per_device_train_batch_size
+        log_batch = os.environ.get("SPARK_FORMAL_RESUME") == "1" and self.accelerator.is_main_process
+        if log_batch:
+            logger.info(f"Scoring collected GRPO trajectories at step {self.state.global_step}, "
+                        f"local rows={len(completion_ids)}, scoring microbatch={batch_size}")
 
         with torch.no_grad():
             # When using num_iterations == 1, old_per_token_logps == per_token_logps, so we can skip it's
@@ -996,6 +1003,8 @@ class ClassroomGRPOTrainer(Trainer):
             else:
                 old_per_token_logps = None
 
+            if log_batch:
+                logger.info("Old policy log probabilities ready; scoring the frozen reference")
             if self.beta == 0.0:
                 ref_per_token_logps = None
             elif self.ref_model is not None:
@@ -1016,6 +1025,8 @@ class ClassroomGRPOTrainer(Trainer):
                         batch_size,
                     )
 
+        if log_batch:
+            logger.info("Reference log probabilities ready; assembling rewards for the policy update")
         # Decode the generated completions
         all_completions_text = self.processing_class.batch_decode(
             all_completion_ids, skip_special_tokens=False
@@ -1154,7 +1165,7 @@ class ClassroomGRPOTrainer(Trainer):
             if wandb.run is not None and self.accelerator.is_main_process:
                 wandb.log({f"completions_{self._step}": wandb.Table(dataframe=df)})
 
-        return {
+        batch = {
             "prompt_ids": prompt_ids,
             "prompt_mask": prompt_mask,
             "completion_ids": completion_ids,
@@ -1163,6 +1174,23 @@ class ClassroomGRPOTrainer(Trainer):
             "old_per_token_logps": old_per_token_logps,
             "ref_per_token_logps": ref_per_token_logps,
         }
+
+        if self.loss_normalization_group_size is not None:
+            # Preserve the exact consecutive row groups the original split_tensor_dict
+            # would feed to compute_old_loss, before splitting the new microbatches.
+            group_size = self.loss_normalization_group_size
+            if completion_ids.size(0) != self.args.gradient_accumulation_steps or completion_ids.size(0) % group_size:
+                raise ValueError("Incomplete rank-local GRPO trajectory group")
+            targets = completion_mask[:, 1:].bool()
+            teacher = self._compute_assistant_mask(completion_ids)[:, 1:].bool() & targets
+            group_teacher = teacher.reshape(-1, group_size, teacher.size(1)).sum(dim=(1, 2))
+            group_targets = targets.reshape(-1, group_size, targets.size(1)).sum(dim=(1, 2))
+            if (group_teacher == 0).any():
+                raise ValueError("GRPO loss normalization group contains no teacher tokens")
+            batch["teacher_loss_mask"] = teacher
+            batch["group_teacher_tokens"] = group_teacher.repeat_interleave(group_size)
+            batch["group_completion_tokens"] = group_targets.repeat_interleave(group_size)
+        return batch
 
     def compute_old_loss(
         self, model, inputs, return_outputs=False, num_items_in_batch=None
@@ -1216,11 +1244,15 @@ class ClassroomGRPOTrainer(Trainer):
             per_token_loss = per_token_loss + self.beta * per_token_kl
 
         # We mask with assistant loss too.
-        assistant_mask = self._compute_assistant_mask(completion_ids).int()[:, 1:]
-        loss = (per_token_loss * completion_mask * assistant_mask).sum() / (
-            assistant_mask * completion_mask
-        ).sum()
-        # loss = (per_token_loss * completion_mask).sum() / (completion_mask).sum()
+        if self.loss_normalization_group_size is not None:
+            # Trainer averages over twice as many physical microbatches when going
+            # from two rows to one. Their mean must recover the old token-weighted pair loss.
+            group_size = self.loss_normalization_group_size
+            numerator = (per_token_loss * inputs["teacher_loss_mask"]).sum()
+            loss = numerator / inputs["group_teacher_tokens"][0] * group_size
+        else:
+            teacher = self._compute_assistant_mask(completion_ids).int()[:, 1:] * completion_mask
+            loss = (per_token_loss * teacher).sum() / teacher.sum()
 
         # Log the metrics
         mode = "eval" if self.control.should_evaluate else "train"
@@ -1234,7 +1266,11 @@ class ClassroomGRPOTrainer(Trainer):
             )
 
         is_clipped = (per_token_loss1 < per_token_loss2).float()
-        clip_ratio = (is_clipped * completion_mask).sum() / completion_mask.sum()
+        clipped = (is_clipped * completion_mask).sum()
+        if self.loss_normalization_group_size is None:
+            clip_ratio = clipped / completion_mask.sum()
+        else:
+            clip_ratio = clipped / inputs["group_completion_tokens"][0] * self.loss_normalization_group_size
         self._metrics[mode]["clip_ratio"].append(
             self.accelerator.gather_for_metrics(clip_ratio).mean().item()
         )
@@ -1249,6 +1285,14 @@ class ClassroomGRPOTrainer(Trainer):
             raise ValueError("The GRPOTrainer does not support returning outputs")
         torch.cuda.empty_cache()
 
+        if self.loss_normalization_group_size is not None and not self._verified_microbatch:
+            engine = self.deepspeed
+            actual = (engine.train_micro_batch_size_per_gpu(), engine.gradient_accumulation_steps(),
+                      engine.train_batch_size())
+            expected = (1, self.args.gradient_accumulation_steps, self.global_batch_size)
+            if actual != expected or self.use_liger_loss or self.model_accepts_loss_kwargs:
+                raise ValueError(f"Unexpected GRPO engine batch/normalization setup: {actual}, expected {expected}")
+            self._verified_microbatch = True
         if not self.use_liger_loss:
             return self.compute_old_loss(
                 model, inputs, return_outputs, num_items_in_batch

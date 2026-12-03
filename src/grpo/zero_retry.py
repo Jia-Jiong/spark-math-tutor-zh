@@ -2,11 +2,12 @@ import logging
 import os
 from pathlib import Path
 
+import torch
 from transformers import TrainerCallback
 
 
 def configure_formal_zero_retry(trainer):
-    """Reduce the policy engine's memory footprint on a formal four-GPU retry."""
+    """Reduce the policy engine's memory footprint throughout formal four-GPU training."""
     devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").replace(" ", "")
     if (
         os.environ.get("SPARK_FORMAL_RESUME") != "1"
@@ -15,7 +16,7 @@ def configure_formal_zero_retry(trainer):
         or Path(trainer.args.output_dir).name not in {"spark_tutorrl", "spark_grpo_zero"}
     ):
         return
-    level = min(2, int(os.environ.get("SPARK_OOM_RETRY_LEVEL", "0")))
+    level = min(2, int(os.environ.get("SPARK_TRAIN_MEMORY_LEVEL", "0")))
     if level < 1:
         return
 
@@ -30,7 +31,7 @@ def configure_formal_zero_retry(trainer):
         or "optimizer" in config
         or trainer.args.optim != "paged_adamw_8bit"
     ):
-        raise RuntimeError("Four-GPU recovery expects ZeRO-3 with the Trainer's paged AdamW8bit")
+        raise RuntimeError("Formal four-GPU training expects ZeRO-3 with the Trainer's paged AdamW8bit")
 
     # Use the same element counts Transformers derives for Spark's 2560-wide layers.
     zero.update(
@@ -57,7 +58,7 @@ def configure_formal_zero_retry(trainer):
                 or not getattr(optimizer, "is_paged", False)
                 or getattr(getattr(optimizer, "args", None), "optim_bits", None) != 8
             ):
-                raise RuntimeError("The initialized DeepSpeed engine differs from the requested OOM retry")
+                raise RuntimeError("The initialized DeepSpeed engine differs from the selected training memory configuration")
             if level == 2:
                 # Trainer enables checkpointing again before constructing its engine.
                 from src.grpo.checkpoint_memory import enable_spark_checkpoint_offload
@@ -65,10 +66,25 @@ def configure_formal_zero_retry(trainer):
                 enable_spark_checkpoint_offload(engine.module)
             if state.is_world_process_zero:
                 logging.getLogger(__name__).warning(
-                    "Active policy ZeRO retry level=%d reduce_bucket=%d prefetch_bucket=%d "
+                    "Active policy ZeRO memory level=%d reduce_bucket=%d prefetch_bucket=%d "
                     "parameter_device=%s optimizer=%s decoder_residual_offload=%s",
                     level, resolved.reduce_bucket_size, resolved.prefetch_bucket_size,
                     device, type(optimizer).__name__, level == 2,
                 )
+
+        def on_step_begin(self, args, state, control, **kwargs):
+            torch.cuda.reset_peak_memory_stats(trainer.accelerator.device)
+
+        def on_step_end(self, args, state, control, **kwargs):
+            gpu = trainer.accelerator.device
+            engine = trainer.deepspeed
+            logging.getLogger(__name__).info(
+                "Spark optimizer step=%d engine_step=%d rank=%d overflow=%s "
+                "peak_allocated_MiB=%.0f peak_reserved_MiB=%.0f",
+                state.global_step, engine.global_steps, trainer.accelerator.process_index,
+                getattr(engine.optimizer, "overflow", None),
+                torch.cuda.max_memory_allocated(gpu) / 1048576,
+                torch.cuda.max_memory_reserved(gpu) / 1048576,
+            )
 
     trainer.add_callback(VerifyEngine())

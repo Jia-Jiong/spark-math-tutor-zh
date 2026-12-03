@@ -1,4 +1,5 @@
 from datetime import timedelta
+from pathlib import Path
 from accelerate import Accelerator, InitProcessGroupKwargs
 from transformers.trainer_utils import get_last_checkpoint
 import os
@@ -112,7 +113,23 @@ def main(cfg: RLModelTrainingConfig):
     # Training
     #############################################################################
 
+    original_microbatch = train_config.per_device_train_batch_size
+    low_memory = (
+        os.environ.get("SPARK_FORMAL_RESUME") == "1" and os.environ.get("SPARK_TRAIN_MEMORY_LEVEL") == "2"
+        and accelerator.num_processes == 4 and Path(cfg.logging.save_dir).name in {"spark_tutorrl", "spark_grpo_zero"}
+    )
+    microbatch = 1 if low_memory else original_microbatch
+    rollout_size = train_config.num_samples_per_problem * train_config.number_of_problems_per_batch
+    if low_memory and rollout_size % (accelerator.num_processes * original_microbatch):
+        raise ValueError("Each rank must receive complete original loss-normalization groups")
+    accumulation = rollout_size // (microbatch * accelerator.num_processes)
+    if low_memory and accelerator.is_main_process:
+        logger.info(f"Formal Spark GRPO: microbatch={microbatch}, accumulation={accumulation}, "
+                    f"global trajectories={rollout_size}, mu={train_config.mu}, "
+                    f"loss normalization group={original_microbatch}")
+
     trainer = ClassroomGRPOTrainer(
+        loss_normalization_group_size=original_microbatch if low_memory else None,
         model=model_config.model_name_or_path,
         reward_funcs=[
             end_rm_reward,
@@ -121,13 +138,10 @@ def main(cfg: RLModelTrainingConfig):
             length_reward,
         ],
         args=ClassroomGRPOConfig(
-            gradient_accumulation_steps=cfg.train.num_samples_per_problem
-            * cfg.train.number_of_problems_per_batch
-            // cfg.train.per_device_train_batch_size
-            // accelerator.num_processes,
+            gradient_accumulation_steps=accumulation,
             gradient_checkpointing=train_config.gradient_checkpointing,
             num_generations=cfg.train.num_samples_per_problem,
-            per_device_train_batch_size=cfg.train.per_device_train_batch_size,
+            per_device_train_batch_size=microbatch,
             num_iterations=cfg.train.mu,
             epsilon=cfg.train.epsilon,
             beta=cfg.train.beta,
@@ -154,7 +168,7 @@ def main(cfg: RLModelTrainingConfig):
             temperature=cfg.teacher_model.vllm.temperature,
             vllm_server_port=cfg.generation.server_port,
             use_experimental_shared_memory=cfg.generation.use_experimental_shared_memory,
-            batch_size_reference_model=cfg.train.batch_size_ref_model,
+            batch_size_reference_model=1 if low_memory else cfg.train.batch_size_ref_model,
             save_policy_to_disk_every_n_steps=cfg.train.save_policy_to_disk_every_n,
         ),
         train_dataset=train_dataset,
@@ -166,7 +180,6 @@ def main(cfg: RLModelTrainingConfig):
     if os.path.isdir(cfg.logging.save_dir):
         last_ckpt = get_last_checkpoint(cfg.logging.save_dir)
         if os.environ.get("SPARK_FORMAL_RESUME"):
-            from pathlib import Path
             completed = [p for p in Path(cfg.logging.save_dir).glob("checkpoint-*")
                          if p.name[11:].isdigit() and (p / ".complete").is_file()]
             last_ckpt = str(max(completed, key=lambda p: int(p.name[11:]))) if completed else None
