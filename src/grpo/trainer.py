@@ -739,6 +739,17 @@ class ClassroomGRPOTrainer(Trainer):
         self, accumulated_local_batch: dict[str, Union[torch.Tensor, Any]]
     ) -> dict[str, Union[torch.Tensor, Any]]:
 
+        if self.loss_normalization_group_size is not None and not self._verified_microbatch:
+            engine = self.deepspeed
+            actual = (engine.train_micro_batch_size_per_gpu(), engine.gradient_accumulation_steps(),
+                      engine.train_batch_size())
+            expected = (1, self.args.gradient_accumulation_steps, self.global_batch_size)
+            if actual != expected or self.use_liger_loss or self.model_accepts_loss_kwargs:
+                raise ValueError(f"Unexpected GRPO engine batch/normalization setup: {actual}, expected {expected}")
+            if self.accelerator.is_main_process:
+                logger.info(f"Verified DeepSpeed microbatch/GAS/global trajectories: {actual}")
+            self._verified_microbatch = True
+
         generate_every = self.args.gradient_accumulation_steps * self.num_iterations
         if self._step % generate_every == 0 or self._buffered_inputs is None:
             # self._buffered_inputs=None can occur when resuming from a checkpoint
@@ -1285,14 +1296,6 @@ class ClassroomGRPOTrainer(Trainer):
             raise ValueError("The GRPOTrainer does not support returning outputs")
         torch.cuda.empty_cache()
 
-        if self.loss_normalization_group_size is not None and not self._verified_microbatch:
-            engine = self.deepspeed
-            actual = (engine.train_micro_batch_size_per_gpu(), engine.gradient_accumulation_steps(),
-                      engine.train_batch_size())
-            expected = (1, self.args.gradient_accumulation_steps, self.global_batch_size)
-            if actual != expected or self.use_liger_loss or self.model_accepts_loss_kwargs:
-                raise ValueError(f"Unexpected GRPO engine batch/normalization setup: {actual}, expected {expected}")
-            self._verified_microbatch = True
         if not self.use_liger_loss:
             return self.compute_old_loss(
                 model, inputs, return_outputs, num_items_in_batch
