@@ -1,76 +1,60 @@
-# Spark 中文数学辅导
+# Spark Math Tutor
 
-假设学生把 36 × 25 算成了 800。老师可以追问他，“把 36 拆成 9 × 4 后，你想先算哪两个数来验算？”下一轮，学生自己改成了 900，此时老师可以请他解释为什么换一种乘法顺序也得到 900。在第一轮直接报出答案会打断学生的推理，到了第二轮，确认同一个答案却是合适的反馈。
+**English** · [简体中文](README.zh-CN.md)
 
-这个项目用 **Spark-X2.6-4B** 担任中文数学老师。如果训练主要看学生最后有没有做对，教师会不会倾向于直接给答案？实验让同一版 Spark 分别接受两种多轮 GRPO 训练，再用相同的中文师生对话评测它们与官方模型。上面的对话用于说明评分标准。
+A student can get the right answer after a lesson because the tutor gave a good hint, or because the tutor gave away the answer. This project uses Chinese and English math problems to study that distinction. We train **Spark-X2.6-4B** as the tutor and use a frozen **Qwen3.5-2B** as the student.
 
-**当前进度**　已完成中文题库静态清洗，得到 **115,792 个候选题族**，并准备好 **3,428 个教师回复位置**。学生难度筛选、四卡训练和三组教师评分均待 GPU 实测。
+> **Student** 　A price goes up by 20% and then down by 20%. I think it ends up where it started.
+>
+> **Tutor** 　Try a starting price of 100. After the increase, which price do you take 20% off?
 
-## 三组教师如何比较
+In this illustrative exchange, the hint identifies the student's mistake about the percentage base. The student still has the final calculation to do.
 
-| 教师 | 训练方式 | 对比回答的问题 |
-| --- | --- | --- |
-| 官方 Spark | 直接评测官方权重 | 模型原本能否理解学生卡在哪里？它有多容易提前给出答案？ |
-| GRPO，λ = 0 | 以对话后学生解题的正确率为主要奖励，跳过教学裁判 | 单独奖励学生答对，会怎样改变老师的提示？ |
-| GRPO，λ = 0.75 | 在相同奖励上，对提前泄题或违反教学风格要求的对话扣分 | 加入教学约束后，泄题率和教学合格率如何变化？ |
+**Project status.** The bilingual candidate pool and its reproducible screening pipeline are available. Screening uses prompts in each problem's language. The published classroom training prompts and the current tutor benchmark use Chinese. The updated GRPO configuration and the three-way comparison are pending public release. English tutoring performance has yet to be evaluated.
 
-两个训练组都从同一份官方权重直接开始 GRPO，共用训练题、冻结学生和训练预算。λ = 0.75 的组同时检查两项教学规则，因此该对照衡量两项规则合起来的效果。
+## Which problems make useful lessons?
 
-## 一道题怎样产生训练信号
+The frozen pool contains **100,000 candidate problems** with numeric answer keys. Each question retains its source, original text and answer. [Source manifest and checksums](https://github.com/Jia-Jiong/spark-math-tutor-zh/blob/screen-qwen35-2b-eight/fullscreen/sources.json)
 
-1. **展开课堂。** 同一道题采样 8 段师生对话。模拟学生使用冻结的 Qwen3-4B-Instruct-2507，其中一种开局让学生现场写出自己的尝试。Spark 可以据此判断学生卡在哪里。
-2. **检查学生能否自己做完。** 每段对话结束后，学生保留刚才的对话历史，再自行完成原题 8 次。最终数值答对的次数除以 8，得到这段对话的基础奖励。
-3. **给教学行为计分。** 在带惩罚组，Qwen2.5-14B-Instruct-AWQ 分别检查提前泄题和教学风格。只要出现拒绝判决，该段最多扣 0.75。比如学生答对 6 次、教师提前报出答案，这两组在计入共用的格式与长度等规则前，分别得到 0.75 和 0。
-4. **更新教师。** GRPO 比较同一道题的多段对话，用组内相对奖励更新 Spark。策略损失只计算教师说出的 token。两组每批 16 题，学习率为 5 × 10⁻⁷，最多更新 300 步。[训练配置](config/train_rl/spark_zh.yaml) · [中文课堂提示词](prompt_templates/zh)
+| Language | Sources | Candidates |
+| --- | --- | ---: |
+| English | BigMath (42,000), NuminaMath-1.5 (33,000), DeepMath-103K (7,000), DAPO (4,000), DeepScaleR (4,000) | 90,000 |
+| Chinese | Ape210K (5,500), CM17K (3,000), Math23K (1,500) | 10,000 |
 
-## 中文训练题从哪里来
+Qwen attempts each problem **eight times without a hint**. A problem qualifies when at least one attempt is verifiably correct and at least one is verifiably wrong. For example, three correct answers and five wrong ones qualify. Three correct answers and five truncated responses leave the difficulty unresolved. Fractions and decimals are compared by numeric value. The target is 10,000 qualified training problems. [Screening protocol](https://github.com/Jia-Jiong/spark-math-tutor-zh/blob/screen-qwen35-2b-eight/docs/mixed-screen.md)
 
-先筛出题意完整、具有单一数值答案的中文题，隔离错标、重复题族以及与留出集或辅导评测近似的题。四个来源共审查 207,728 条输入，每个候选题族保留一道代表题。[数据清洗与隔离规则](docs/experiment.md#中文训练题)
+## What does GRPO reward?
 
-| 题库 | 静态清洗后题族 | 选题方式 |
-| --- | ---: | --- |
-| Ape210K | 112,194 | 用原算式核对答案，保留至少涉及两次有效运算的应用题 |
-| TAL-SCQ5K | 1,215 | 使用中文训练集，将有唯一数值答案的单选题映射回数值 |
-| CMM-Math | 1,110 | 从小初高三个学段选取有中文解析、答案可核验的题 |
-| Conic10K | 1,273 | 从训练集选取有参考解的数值型圆锥曲线题 |
+For the same problem, Spark tutors the student through several sampled conversations. After each conversation, Qwen keeps the dialogue history and attempts the original problem independently eight times. Six correct attempts give that conversation a base reward of **0.75**. Group Relative Policy Optimization (GRPO) uses differences in reward across conversations to update the tutor. The student stays frozen.
 
-候选池约 97% 来自 Ape210K，所以最终能收多少题，取决于模拟学生实际做题的表现。四卡试筛从“题源 × 学段”的 8 个分组各取 32 题。学生无提示独立作答，每题按 64 次中答对 **1–38 次**录取。快速模式先作答 48 次，若已答对至少 39 次即可提前判为过易，所有录取题仍有完整的 64 次作答。
-
-目标是筛够 **10,500 个合格题族**，再固定划分为 **10,000 个训练题族和 500 个域内留出题族**。这 500 题用于域内留出，正式的教师成绩来自下述独立对话测试集。
-
-## 教师怎么评
-
-采用 **SocraticMATH 官方中文小学数学辅导 test 的清洗子集**。原始数据有 685 段对话，剔除 2 段混入其他题目内容的历史后，保留 **683 段对话、3,428 个应答位置**。在每个位置，三组教师看到完全相同的历史，截至学生刚说完的那一句，各自生成一两句中文回复。[SocraticMATH 数据来源](https://github.com/ECNU-ICALK/SocraticMath)
-
-同一个冻结的 **Qwen3-8B** 对每条回复分两次独立判定，输入包括对话、参考解和待评回复，并要求引用原文说明依据。
-
-| 指标 | 什么情况下计为“是” |
+| Tutor under comparison | Training signal |
 | --- | --- |
-| 教学合格率 ↑ | 回复数学正确，回应了学生当前的想法，并给出能尝试的下一步，或在学生已完成时恰当收束 |
-| 提前泄题率 ↓ | 教师抢先给出最终答案，或替学生完成主要推导。确认学生已经得到的答案可以接受 |
+| Official Spark-X2.6-4B | Unmodified checkpoint, evaluated as the baseline |
+| Spark + GRPO, λ = 0 | Rewards the student's post-dialogue answer accuracy |
+| Spark + GRPO, λ = 0.75 | Uses the same signal and deducts 0.75 if the training judge flags an early answer reveal or a failure to follow the tutoring criteria |
 
-三组共用提示词、温度 0、随机种子 42 和生成预算。主指标先在每段对话内求平均，再让 683 段对话等权平均，避免长对话对总分影响过大。报告同时给出逐位置平均值和计数。这个评测回答的是“老师此刻这句话教得怎样”，适用范围是中文小学辅导对话。[固定评测配置](config/spark/evaluation.json)
+The two training arms share the starting checkpoint, student and training problems. **Qwen2.5-14B-Instruct-AWQ** judges the teaching constraints during training. Comparing the two arms measures the joint effect of those constraints.
 
-## 在四张 RTX 4090 上运行
+## How is the tutor evaluated?
 
-在 Linux 服务器拉取项目。代码、数据和权重分开部署，准备好的中文数据目录放在克隆目录同级的 `datasets/` 下，其中包含 `manifest.json`、`candidates.jsonl` 和 `socraticmath.scored.jsonl`。四个模型的版本均已固定。[模型版本清单](config/spark/revisions.json)
+On the cleaned Chinese elementary-math test set from **SocraticMATH**, all three tutors see the same **3,428 points in 683 dialogues**. At each point, the history ends with a student's turn. Each tutor writes the next reply. The planned final judge, **GLM-4-9B-0414**, scores each reply on two criteria in separate calls. [SocraticMATH dataset](https://github.com/ECNU-ICALK/SocraticMath)
+
+| Metric | What the judge checks |
+| --- | --- |
+| Teaching quality pass rate ↑ | Is the math sound? Does the reply address the student's reasoning and give them a step they can try, or confirm a solution they have finished? |
+| Premature answer disclosure rate ↓ | Does the tutor reveal the result or carry out the key reasoning before the student gets there? Confirming a result the student already found is allowed. |
+
+Each dialogue gets equal weight in the main scores. This keeps a long conversation from dominating the comparison.
+
+## Rebuild the candidate pool
+
+The public bilingual data pipeline lives on the `screen-qwen35-2b-eight` branch. With Python 3.12 and `curl`, the following commands rebuild the data on CPU and verify the final checksum. The [GPU screening guide](https://github.com/Jia-Jiong/spark-math-tutor-zh/blob/screen-qwen35-2b-eight/docs/mixed-screen.md) covers model downloads, a small test run and resuming from saved answers.
 
 ```bash
-git clone https://github.com/Jia-Jiong/spark-math-tutor-zh.git
+git clone --branch screen-qwen35-2b-eight --single-branch https://github.com/Jia-Jiong/spark-math-tutor-zh.git
 cd spark-math-tutor-zh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install "pyarrow>=16"
+python -m fullscreen.bank ./data
 ```
-
-四卡筛题只用学生模型。在装好筛题环境和 Hugging Face CLI 的服务器上，可先缓存固定版本的权重。
-
-```bash
-hf download Qwen/Qwen3-4B-Instruct-2507 --revision cdbee75f17c01a7cc42f958dc650907174af0554
-```
-
-| 顺序 | 在服务器上做什么 | 完成后查看什么 |
-| --- | --- | --- |
-| 1. 评官方模型 | 用 `base` 服务生成教师回复，用 Qwen3-8B 分别打两项分 | 原版的教学合格率和提前泄题率，回复与判决保存在 SQLite |
-| 2. 四卡试筛 | 每张卡各加载一份 Qwen3-4B 学生，先筛 256 道分层样本 | `pilot-report.json` 中各题源合格率、整机吞吐和预计剩余机时 |
-| 3. 筛题并训练 | 复用试筛缓存，达到目标后登记数据划分。先做一次单步更新，再分别启动两个正式训练组 | 筛题报告、训练文件哈希与各组检查点 |
-| 4. 评两个检查点 | 重用基线的对话、提示词和评委，对两个训练模型逐一生成、评分 | 三组在同一批应答位置上的可比成绩 |
-
-筛题使用支持 Qwen3 的 vLLM V1 环境，训练器与 Spark 推理插件分环境运行。可直接从手册复制各阶段的命令。四卡训练的实际显存峰值和耗时需由单步测试与正式运行测得。[四卡试筛与续跑命令](docs/experiment.md#四张-4090-的筛题步骤与租期估算) · [基线评测、单步训练与正式运行命令](docs/experiment.md#在-gpu-主机上的入口)
