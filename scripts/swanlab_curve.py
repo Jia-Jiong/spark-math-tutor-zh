@@ -43,6 +43,7 @@ class ClassroomLog:
         self.active_from = None
         self.selected = False
         self.role = None
+        self.replica_counts = {}
 
     def read(self):
         if not self.path.exists():
@@ -54,7 +55,7 @@ class ClassroomLog:
                     break
                 self.offset = stream.tell()
                 text = line.decode("utf-8", errors="replace")
-                start = re.search(r"(?:night|day) START (\w+) training=", text)
+                start = re.search(r"(?:night|day|four) START (\w+) training=", text)
                 if start:
                     self.selected = start[1] == self.arm
                     self.role = None
@@ -69,9 +70,22 @@ class ClassroomLog:
                 turn = re.search(r"Executing turn (\d+): (Teacher|Student)", text)
                 if turn:
                     self.role = turn[2].lower()
+                    self.replica_counts.clear()
+                replica = re.search(r"Spark teacher GPUs ([0-9,]+) trajectories=(\d+) generated_tokens=(\d+)", text)
+                if replica and self.role == "teacher":
+                    self.replica_counts[replica[1]] = (int(replica[2]), int(replica[3]))
                 duration = re.search(r"\[src.classroom\].*Took ([0-9.]+) seconds", text)
                 if duration and self.role:
-                    yield self.role, float(duration[1])
+                    seconds = float(duration[1])
+                    metrics = {f"classroom/{self.role}_turn_seconds": seconds}
+                    # Use the full wall clock, including wake and transfer, for the two concurrent workers.
+                    if self.role == "teacher" and set(self.replica_counts) == {"0,1", "2,3"} and seconds > 0:
+                        trajectories = sum(count for count, _ in self.replica_counts.values())
+                        tokens = sum(tokens for _, tokens in self.replica_counts.values())
+                        metrics.update({"classroom/teacher_trajectories": trajectories,
+                                        "classroom/teacher_generated_tokens": tokens,
+                                        "classroom/teacher_tokens_per_second": tokens / seconds})
+                    yield self.role, metrics
                     self.role = None
 
 
@@ -139,14 +153,14 @@ def main():
     )
     # Replay durable step-numbered records on a reconnect; the SDK deduplicates resumed steps.
     last = 0
-    logs = [ClassroomLog(code.parent / "logs" / name, args.arm) for name in ("night.log", "day.log")]
+    logs = [ClassroomLog(code.parent / "logs" / name, args.arm) for name in ("night.log", "day.log", "four.log")]
     last_gpu_time = 0
     turns = {"teacher": 0, "student": 0}
     while True:
         for log in logs:
-            for role, seconds in log.read():
+            for role, metrics in log.read():
                 turns[role] += 1
-                run.log({f"classroom/{role}_turn_seconds": seconds}, step=turns[role])
+                run.log(metrics, step=turns[role])
         first = min((log.first_start for log in logs if log.first_start is not None), default=None)
         for log in logs:
             sample = latest_gpus(log)

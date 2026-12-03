@@ -1,6 +1,7 @@
 """Run the Spark-compatible vLLM in its own environment, outside TutorRL's vLLM 0.8.3."""
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,13 @@ class IsolatedEngine:
     def __init__(self, python, config, policy_dir=None, *, disable_thinking=False):
         self.native = bool(policy_dir and os.getenv("SPARK_NATIVE_TEACHER_PYTHON"))
         self.shards = int(os.getenv("SPARK_CLASSROOM_SHARDS", "1")) if self.native else 1
+        self.replicas = int(os.getenv("SPARK_NATIVE_REPLICAS", "1")) if self.native else 1
+        self.devices = [g.strip() for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g.strip()]
+        if self.replicas > 1 and (len(self.devices) != self.replicas * self.shards or
+                                  len(set(self.devices)) != len(self.devices)):
+            raise ValueError("Teacher replicas require disjoint allocated GPU groups")
+        if self.replicas < 1 or self.shards < 1:
+            raise ValueError("Teacher replicas and shards must be positive")
         self.python = os.getenv("SPARK_NATIVE_TEACHER_PYTHON") if self.native else python
         self.base = config.model_name_or_path
         self.policy_dir = Path(policy_dir) if policy_dir else None
@@ -33,36 +41,62 @@ class IsolatedEngine:
         if os.environ.get("SPARK_FORMAL_RESUME"):
             self.settings.update(enforce_eager=True, max_num_seqs=32, distributed_executor_backend="mp")
         self.sleep_after_batch = cfg.load_and_unload
-        self.process = None
+        self.processes = []
         self.current = None
         atexit.register(self.close)
 
     def close(self):
-        if self.process:
-            self.process.stdin.close()
+        for proc in self.processes:
             try:
-                self.process.wait(timeout=45)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        for proc in self.processes:
+            try:
+                proc.wait(timeout=45)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-            self.process.stdout.close()
-            self.process = None
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+        self.processes = []
+        self.current = None
 
-    def request(self, data):
-        self.process.stdin.write(json.dumps(data, ensure_ascii=False) + "\n")
-        self.process.stdin.flush()
-        line = self.process.stdout.readline()
+    @staticmethod
+    def request(proc, data):
+        proc.stdin.write(json.dumps(data, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
         if not line:
-            raise RuntimeError(
-                "Rollout worker exited; see its stderr for the engine failure"
-            )
+            raise RuntimeError("Rollout worker exited; see its stderr for the engine failure")
         return json.loads(line)
 
+    def load(self, path):
+        self.close()
+        for rank in range(self.replicas):
+            env = os.environ.copy()
+            if self.replicas > 1:
+                group = self.devices[rank * self.shards:(rank + 1) * self.shards]
+                env["CUDA_VISIBLE_DEVICES"] = ",".join(group)
+            self.processes.append(subprocess.Popen(
+                [self.python, "-u", __file__], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                text=True, encoding="utf-8", env=env,
+            ))
+        requests = [dict(op="load", native=self.native, shards=self.shards,
+                         replica=rank, model=path, tokenizer=self.base,
+                         kwargs=self.settings, disable_thinking=self.disable_thinking)
+                    for rank in range(self.replicas)]
+        self.call_all(requests)
+        self.current = path
+
+    def call_all(self, requests):
+        if len(self.processes) == 1:
+            return [self.request(self.processes[0], requests[0])]
+        with ThreadPoolExecutor(max_workers=self.replicas) as pool:
+            return list(pool.map(self.request, self.processes, requests))
+
     def sleep(self):
-        if self.shards > 1:
-            self.close()
-        elif self.process:
-            self.request(dict(op="sleep"))
+        if self.processes:
+            self.call_all([dict(op="sleep") for _ in self.processes])
 
     def run_batch(self, messages, sampling_params, meta=None):
         if not messages:
@@ -83,40 +117,24 @@ class IsolatedEngine:
                     "No published teacher policy snapshot in " + str(self.policy_dir)
                 )
             path = str(max(checkpoints)[1].resolve())
-        if self.current != path or self.process is None:
-            self.close()
-            self.process = subprocess.Popen(
-                [self.python, "-u", __file__],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-            )
-            self.request(
-                dict(
-                    op="load", native=self.native, shards=self.shards,
-                    model=path,
-                    tokenizer=self.base,
-                    kwargs=self.settings,
-                    disable_thinking=self.disable_thinking,
-                )
-            )
-            self.current = path
+        if self.current != path or not self.processes:
+            self.load(path)
         params = {
             k: getattr(sampling_params, k)
             for k in ("n", "temperature", "top_k", "top_p", "max_tokens")
         }
-        texts = self.request(
-            dict(
-                op="generate",
-                messages=messages,
-                params=params,
-                sleep_after=self.sleep_after_batch and self.shards == 1,
-            )
-        )
-        if self.shards > 1 and self.sleep_after_batch:
-            # Release all four CUDA contexts before the colocated student or judge wakes.
-            self.close()
+        indices = list(range(len(messages)))
+        if self.replicas > 1:
+            # Round-robin long and short histories across replicas before local token bucketing.
+            indices.sort(key=lambda i: sum(len(m["content"]) for m in messages[i]), reverse=True)
+        chunks = [indices[rank::self.replicas] for rank in range(self.replicas)]
+        requests = [dict(op="generate", messages=[messages[i] for i in chunk],
+                         params=params, sleep_after=self.sleep_after_batch) for chunk in chunks]
+        responses = self.call_all(requests)
+        texts = [None] * len(messages)
+        for chunk, replica_texts in zip(chunks, responses, strict=True):
+            for i, group in zip(chunk, replica_texts, strict=True):
+                texts[i] = group
         if len(texts) != len(messages) or any(
             len(group) != params["n"] for group in texts
         ):
@@ -143,6 +161,13 @@ def worker():
             if native:
                 from native_spark import NativeSpark
                 engine = NativeSpark(req["model"], req["tokenizer"], devices=req.get("shards", 1))
+                import hashlib
+                import torch
+                run_tag = f"{Path(req['model']).name}:{req.get('replica', 0)}"
+                seed = int.from_bytes(hashlib.sha256(("spark-classroom:" + run_tag).encode()).digest()[:8], "big")
+                torch.manual_seed(seed)
+                print(f"Spark teacher replica {req.get('replica', 0)} on GPUs "
+                      f"{os.getenv('CUDA_VISIBLE_DEVICES')} ready, policy {Path(req['model']).name}", file=sys.stderr)
                 print("true", file=replies, flush=True)
                 continue
             from vllm import LLM, SamplingParams
@@ -151,7 +176,7 @@ def worker():
             template_args = {"enable_thinking": False} if req["disable_thinking"] else {}
         elif req["op"] == "generate":
             if native:
-                groups = engine.generate(req["messages"], req["params"])
+                groups = engine.generate(req["messages"], req["params"]) if req["messages"] else []
                 if req["sleep_after"]:
                     engine.sleep()
                 print(json.dumps([[o["text"] for o in g] for g in groups], ensure_ascii=False), file=replies, flush=True)

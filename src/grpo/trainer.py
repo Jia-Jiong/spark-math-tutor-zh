@@ -34,11 +34,11 @@ torch.load = _unsafe_load
 import os
 import gc
 import shutil, os, re
-import time
 import wandb
 import deepspeed
 import warnings
 from collections import defaultdict
+from datetime import timedelta
 from typing import Any, Callable, Optional, Sized, Union
 
 import datasets
@@ -76,7 +76,7 @@ from trl.trainer.utils import (
 )
 from vllm import RequestOutput
 from src.utils.utils import incremental_state_dict
-from src.vllm.client import sample_conversations, wait_batch
+from src.vllm.client import sample_conversations
 from src.utils.spark_template import START, BOT, END, is_spark, teacher_mask
 from src.utils.shared_memory import create_shared_state_dict, get_shareable_version
 from src.utils.utils import init_logger, _ForwardRedirection
@@ -386,6 +386,10 @@ class ClassroomGRPOTrainer(Trainer):
         )
 
         self.num_processes = self.accelerator.num_processes
+        self.classroom_sync = None
+        if self.num_processes > 1:
+            # A CPU barrier leaves the GPUs available while the classroom workers generate.
+            self.classroom_sync = torch.distributed.new_group(backend="gloo", timeout=timedelta(hours=10))
         self.num_nodes = int(os.getenv("NNODES", "1"))
         self.node_id = self.accelerator.process_index // torch.cuda.device_count()
         logger.info(
@@ -792,10 +796,15 @@ class ClassroomGRPOTrainer(Trainer):
             logger.info(f"Model saved to {self.args.output_dir}")
 
         all_prompts_text = prompts_text
-        for _ in range(5):
-            gc.collect()
-            torch.cuda.empty_cache()
-            time.sleep(1)
+        # Release gathered ZeRO parameters after publishing the snapshot. The optimizer
+        # and reference remain initialized while the classroom uses the same four GPUs.
+        for engine in (self.model_wrapped, self.ref_model):
+            release = getattr(engine, "empty_partition_cache", None)
+            if release is not None:
+                release()
+        gc.collect()
+        torch.cuda.empty_cache()
+        self.accelerator.wait_for_everyone()
         
         # We only generate on main processes
         if self.accelerator.is_local_main_process:
@@ -850,13 +859,11 @@ class ClassroomGRPOTrainer(Trainer):
                     pass
                 gc.collect()
                 torch.cuda.empty_cache()
-            time.sleep(2 * 60)
-            logger.info("Waiting for the batch to be ready")
-            wait_batch(
-                server_port=self.server_port,
-            )
+            # The barrier below waits for rank zero's blocking classroom request.
+            logger.info("Waiting for the classroom batch on rank zero")
 
-        self.accelerator.wait_for_everyone()
+        if self.classroom_sync is not None:
+            torch.distributed.barrier(group=self.classroom_sync)
         if self.use_experimental_shared_memory:
             logger.info("Closing the shared memory")
             try:

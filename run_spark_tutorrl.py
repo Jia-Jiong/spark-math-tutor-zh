@@ -144,7 +144,8 @@ def main():
                 model, revision=revisions[model], local_files_only=True
             )
     with socket.socket() as sock:
-        sock.bind(("localhost", 8005))
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 8005))
     common = ["--config-name", args.arm]
     if args.smoke:
         common.extend(

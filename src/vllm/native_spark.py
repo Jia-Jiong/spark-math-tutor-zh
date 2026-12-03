@@ -1,5 +1,9 @@
 """Spark's released Transformers implementation for hosts without its vLLM plugin."""
+import gc
 import os
+import sys
+import time
+
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
@@ -7,19 +11,21 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 class NativeSpark:
     def __init__(self, path, tokenizer, *, devices=1):
         self.sharded = devices > 1
-        placement = {"": "cuda:0"}
+        self.sleeping = False
+        self.placement = {"": "cuda:0"}
         if self.sharded:
             if torch.cuda.device_count() != devices:
-                raise ValueError("Shared classroom requires the four allocated training GPUs")
+                raise ValueError("Spark shard count must match this replica's visible GPUs")
             config = AutoConfig.from_pretrained(path, trust_remote_code=True)
-            placement = self.device_map(config, devices)
+            self.placement = self.device_map(config, devices)
         self.tokenizer = AutoTokenizer.from_pretrained(tokenizer, trust_remote_code=True, padding_side="left")
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.model = AutoModelForCausalLM.from_pretrained(
             path, trust_remote_code=True, torch_dtype=torch.bfloat16,
-            attn_implementation="eager", device_map=placement,
+            attn_implementation="eager", device_map=self.placement,
         ).eval()
+        self.tied_head = self.model.get_input_embeddings().weight is self.model.lm_head.weight
         self.model.config.use_cache = True
         self.model.generation_config.use_cache = True
 
@@ -32,14 +38,37 @@ class NativeSpark:
         placement.update({f"model.layers.{i}": i * devices // layers for i in range(layers)})
         return placement
 
+    def move_weights(self, *, to_cpu):
+        if not self.sharded:
+            self.model.to("cpu" if to_cpu else "cuda:0")
+            return
+        # These are resident CUDA modules, with Accelerate input-device hooks. Park the
+        # individual modules and restore their original devices before the next forward.
+        for name, gpu in self.placement.items():
+            if name == "lm_head" and self.tied_head:
+                continue
+            self.model.get_submodule(name).to("cpu" if to_cpu else f"cuda:{gpu}")
+            if name == "model.embedding" and self.tied_head:
+                self.model.lm_head.weight = self.model.get_input_embeddings().weight
+
     def sleep(self):
-        self.model.to("cpu")
-        torch.cuda.empty_cache()
+        if not self.sleeping:
+            self.move_weights(to_cpu=True)
+            torch.cuda.empty_cache()
+            self.sleeping = True
+
+    def decode_batch(self, encoded, options):
+        tok = self.tokenizer
+        inputs = tok.pad({"input_ids": encoded}, padding=True, return_tensors="pt").to("cuda:0")
+        output = self.model.generate(**inputs, **options)
+        return output[:, inputs.input_ids.shape[1]:].tolist()
 
     @torch.inference_mode()
     def generate(self, messages, params, seed=None):
-        if not self.sharded:
-            self.model.to("cuda:0")
+        started = time.monotonic()
+        if self.sleeping:
+            self.move_weights(to_cpu=False)
+            self.sleeping = False
         if seed is not None:
             torch.manual_seed(seed)
         tok = self.tokenizer
@@ -48,30 +77,45 @@ class NativeSpark:
         if options["do_sample"]:
             options.update(temperature=params["temperature"], top_p=params.get("top_p", 1.0),
                            top_k=max(0, params.get("top_k", 0)))
+        n = params.get("n", 1)
         prompts = [tok.apply_chat_template(m, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-                   for m in messages for _ in range(params.get("n", 1))]
+                   for m in messages]
+        encoded = tok(prompts, add_special_tokens=False, return_attention_mask=False)["input_ids"]
+        # Decode similar-length prompts together to reduce left-padding, then restore input order.
+        order = sorted(range(len(messages) * n), key=lambda i: len(encoded[i // n]))
         eos = self.model.generation_config.eos_token_id
         ends = set(eos if isinstance(eos, list) else [eos if eos is not None else tok.eos_token_id])
-        results = []
-        start, size = 0, int(os.getenv("SPARK_NATIVE_BATCH", "1" if self.sharded else "4"))
-        while start < len(prompts):
+        results = [None] * len(order)
+        size = int(os.getenv("SPARK_NATIVE_BATCH", "1" if self.sharded else "4"))
+        if size < 1:
+            raise ValueError("SPARK_NATIVE_BATCH must be positive")
+        start, tokens, batches, smallest, largest = 0, 0, 0, size, 0
+        while start < len(order):
+            group = order[start:start+size]
             try:
-                inputs = tok(prompts[start:start+size], padding=True, add_special_tokens=False, return_tensors="pt").to("cuda:0")
-                output = self.model.generate(**inputs, **options)
-                ids = output[:, inputs.input_ids.shape[1]:].tolist()
-                del inputs, output
+                ids = self.decode_batch([encoded[i // n] for i in group], options)
             except torch.OutOfMemoryError:
-                if size == 1:
+                if len(group) == 1:
                     raise
-                size = max(1, size // 2)
+                size = max(1, len(group) // 2)
+                print(f"Spark teacher GPUs {os.getenv('CUDA_VISIBLE_DEVICES')} reducing microbatch "
+                      f"from {len(group)} to {size} at prompt length {len(encoded[group[-1] // n])}", file=sys.stderr)
                 ids = None
             if ids is None:
+                gc.collect()
                 torch.cuda.empty_cache()
                 continue
-            for row in ids:
-                stop = next((i for i, token in enumerate(row) if token in ends), None)
-                results.append({"text": tok.decode(row[:stop], skip_special_tokens=True),
-                                "finish": "length" if stop is None else "stop"})
+            for i, row in zip(group, ids, strict=True):
+                stop = next((pos for pos, token in enumerate(row) if token in ends), None)
+                tokens += len(row) if stop is None else stop + 1
+                results[i] = {"text": tok.decode(row[:stop], skip_special_tokens=True),
+                              "finish": "length" if stop is None else "stop"}
             start += len(ids)
-        n = params.get("n", 1)
+            batches += 1
+            smallest, largest = min(smallest, len(ids)), max(largest, len(ids))
+        if self.sharded:
+            elapsed = time.monotonic() - started
+            print(f"Spark teacher GPUs {os.getenv('CUDA_VISIBLE_DEVICES')} trajectories={len(results)} "
+                  f"generated_tokens={tokens} seconds={elapsed:.2f} tokens/s={tokens/elapsed:.2f} "
+                  f"microbatches={batches} min_batch={smallest} max_batch={largest}", file=sys.stderr)
         return [results[pos:pos+n] for pos in range(0, len(results), n)]
