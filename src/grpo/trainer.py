@@ -694,6 +694,15 @@ class ClassroomGRPOTrainer(Trainer):
 
         return inputs
 
+    def _save_checkpoint(self, model, trial, *args, **kwargs):
+        super()._save_checkpoint(model, trial, *args, **kwargs)
+        if os.environ.get("SPARK_FORMAL_RESUME"):
+            self.accelerator.wait_for_everyone()
+            if self.accelerator.is_main_process:
+                from pathlib import Path
+                (Path(self.args.output_dir) / f"checkpoint-{self.state.global_step}" / ".complete").touch()
+            self.accelerator.wait_for_everyone()
+
     def _save_only_model(self, output_dir: str):
         """
         Save only the model, then delete any other checkpoint-* folders
@@ -1228,4 +1237,9 @@ class ClassroomGRPOTrainer(Trainer):
             super().log(logs, start_time)
         else:  # transformers<=4.46
             super().log(logs)
+        if os.environ.get("SPARK_FORMAL_RESUME") and self.accelerator.is_main_process and "loss" in logs:
+            from pathlib import Path
+            from tutor_eval.io import save
+            step = int(self.state.global_step)
+            save(Path(self.args.output_dir) / "curve" / f"{step:06d}.json", dict(logs, step=step))
         self._metrics[mode].clear()

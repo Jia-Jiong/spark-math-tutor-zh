@@ -349,7 +349,7 @@ class Conversation:
             # If this is the first message in a guided conversation we request the student to start the conversation
             if self.type == ConversationType.ATTEMPTED and len(self.conversation) == 0:
                 return [
-                    {"role": "system", "content": self.system_prompt_student_attempt}
+                    {"role": "user", "content": self.system_prompt_student_attempt}
                 ]
             conversation = [
                 {"role": "system", "content": self.system_prompt_student}

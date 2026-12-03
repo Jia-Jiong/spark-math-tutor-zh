@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 class IsolatedEngine:
     def __init__(self, python, config, policy_dir=None, *, disable_thinking=False):
-        self.python = python
+        self.native = bool(policy_dir and os.getenv("SPARK_NATIVE_TEACHER_PYTHON"))
+        self.python = os.getenv("SPARK_NATIVE_TEACHER_PYTHON") if self.native else python
         self.base = config.model_name_or_path
         self.policy_dir = Path(policy_dir) if policy_dir else None
         self.disable_thinking = bool(policy_dir) or disable_thinking
@@ -26,6 +27,10 @@ class IsolatedEngine:
             enable_sleep_mode=True,
             trust_remote_code=True,
         )
+        if disable_thinking and not policy_dir and "qwen3.5" in self.base.lower():
+            self.settings["language_model_only"] = True
+        if os.environ.get("SPARK_FORMAL_RESUME"):
+            self.settings.update(enforce_eager=True, max_num_seqs=32, distributed_executor_backend="mp")
         self.sleep_after_batch = cfg.load_and_unload
         self.process = None
         self.current = None
@@ -86,7 +91,7 @@ class IsolatedEngine:
             )
             self.request(
                 dict(
-                    op="load",
+                    op="load", native=self.native,
                     model=path,
                     tokenizer=self.base,
                     kwargs=self.settings,
@@ -122,24 +127,36 @@ def worker():
     os.dup2(2, 1)
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     os.environ.pop("VLLM_USE_V1", None)
-    from vllm import LLM, SamplingParams
 
     sleeping = False
     for line in sys.stdin:
         req = json.loads(line)
         result = True
         if req["op"] == "load":
+            native = req.get("native", False)
+            if native:
+                from native_spark import NativeSpark
+                engine = NativeSpark(req["model"], req["tokenizer"])
+                print("true", file=replies, flush=True)
+                continue
+            from vllm import LLM, SamplingParams
             llm = LLM(model=req["model"], tokenizer=req["tokenizer"], **req["kwargs"])
             tokenizer = llm.get_tokenizer()
             template_args = {"enable_thinking": False} if req["disable_thinking"] else {}
         elif req["op"] == "generate":
+            if native:
+                groups = engine.generate(req["messages"], req["params"])
+                if req["sleep_after"]:
+                    engine.sleep()
+                print(json.dumps([[o["text"] for o in g] for g in groups], ensure_ascii=False), file=replies, flush=True)
+                continue
             if sleeping:
                 llm.wake_up()
                 sleeping = False
             prompts = [
                 {
                     "prompt_token_ids": tokenizer.apply_chat_template(
-                        m, tokenize=True, add_generation_prompt=True, **template_args
+                        m, tokenize=True, return_dict=False, add_generation_prompt=True, **template_args
                     )
                 }
                 for m in req["messages"]
@@ -152,7 +169,9 @@ def worker():
                 llm.sleep(level=1)
                 sleeping = True
         elif req["op"] == "sleep":
-            if not sleeping:
+            if native:
+                engine.sleep()
+            elif not sleeping:
                 llm.sleep(level=1)
                 sleeping = True
         else:

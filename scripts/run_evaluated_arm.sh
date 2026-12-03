@@ -18,7 +18,6 @@ mkdir -p "$out/work"
 # The checkpoints and classroom training port are shared across runs in this checkout.
 exec 9>checkpoints-eval.lock
 flock -n 9 || { echo 'Another train/eval chain owns this checkout' >&2; exit 1; }
-"$python" -m tutor_eval prepare-benchmarks --assets "$assets"
 # Check both real inputs before spending the training budget.
 "$python" -c 'from pathlib import Path; import sys; from tutor_eval.data import split,external; split(Path(sys.argv[1])); external(Path(sys.argv[2]))' "$screen" "$external"
 if [[ "$arm" != base ]]; then
@@ -45,6 +44,7 @@ if [[ "$arm" != base ]]; then
         "$python" -c 'import sys; from pathlib import Path; from tutor_eval.io import save; from tutor_eval.service import checkpoint_id; save(Path(sys.argv[1]), {"train":sys.argv[2],"checkpoint":checkpoint_id(Path(sys.argv[3]))})' "$marker" "$train_hash" "$checkpoint"
     fi
 fi
+"$python" -m tutor_eval prepare-benchmarks --assets "$assets"
 "$python" -m tutor_eval collect "$arm" --screen-dir "$screen" --external "$external" --out "$out" --teacher-benchmarks "$assets"
 "$python" -m tutor_eval score-mathtutorbench "$out/export/$arm/mathtutorbench.jsonl.gz" --assets "$assets" --out "$out"
 "$python" -m tutor_eval grade glm "$out/export/$arm/socraticmath.jsonl.gz" "$out/export/$arm/mrbench.jsonl.gz" --out "$out"

@@ -108,6 +108,9 @@ def serve(python, path, tokenizer, gpu, name, log, *, student=False):
         "--generation-config",
         "vllm",
     ]
+    if name in ("base", "spark_grpo_zero", "spark_tutorrl") and os.getenv("SPARK_NATIVE_TEACHER_PYTHON"):
+        args = [os.environ["SPARK_NATIVE_TEACHER_PYTHON"], "-m", "tutor_eval.spark_service",
+                "--model", str(path), "--tokenizer", str(tokenizer), "--port", str(port), "--name", name]
     if student:
         args.append("--language-model-only")
     env = {

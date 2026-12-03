@@ -163,6 +163,11 @@ def main(cfg: RLModelTrainingConfig):
     last_ckpt = None
     if os.path.isdir(cfg.logging.save_dir):
         last_ckpt = get_last_checkpoint(cfg.logging.save_dir)
+        if os.environ.get("SPARK_FORMAL_RESUME"):
+            from pathlib import Path
+            completed = [p for p in Path(cfg.logging.save_dir).glob("checkpoint-*")
+                         if p.name[11:].isdigit() and (p / ".complete").is_file()]
+            last_ckpt = str(max(completed, key=lambda p: int(p.name[11:]))) if completed else None
         logger.info(f"Last checkpoint: {last_ckpt}")
 
     logger.info("Training...")

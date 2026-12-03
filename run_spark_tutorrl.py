@@ -150,8 +150,11 @@ def main():
         common.extend(
             ["++train.max_steps=1", f"logging.save_dir=checkpoints/smoke-{args.arm}"]
         )
+    if env.get("SPARK_FORMAL_RESUME"):
+        common.append("logging.save_steps=2")
+    classroom_env = dict(env, CUDA_VISIBLE_DEVICES=env.get("SPARK_CLASSROOM_GPUS", env.get("CUDA_VISIBLE_DEVICES", "")))
     server = subprocess.Popen(
-        [sys.executable, "vllm_server.py", *common], start_new_session=True, env=env
+        [sys.executable, "vllm_server.py", *common], start_new_session=True, env=classroom_env
     )
     try:
         deadline = time.monotonic() + 600
@@ -167,8 +170,7 @@ def main():
             raise TimeoutError("Classroom server did not start within ten minutes")
         subprocess.run(
             [
-                "accelerate",
-                "launch",
+                sys.executable, "-m", "accelerate.commands.launch",
                 "--config_file",
                 "config/deepspeed/zero3_4GPU.yaml",
                 "train_rl.py",
