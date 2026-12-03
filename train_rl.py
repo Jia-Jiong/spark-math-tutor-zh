@@ -171,6 +171,11 @@ def main(cfg: RLModelTrainingConfig):
                          if p.name[11:].isdigit() and (p / ".complete").is_file()]
             last_ckpt = str(max(completed, key=lambda p: int(p.name[11:]))) if completed else None
         logger.info(f"Last checkpoint: {last_ckpt}")
+    if os.environ.get("SPARK_FORMAL_RESUME") == "1":
+        if last_ckpt:
+            trainer._first_policy_source = (int(Path(last_ckpt).name[11:]), last_ckpt)
+        else:
+            trainer._first_policy_source = (0, model_config.model_name_or_path)
 
     logger.info("Training...")
     train_results = trainer.train(resume_from_checkpoint=last_ckpt)

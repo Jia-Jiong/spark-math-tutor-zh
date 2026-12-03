@@ -766,6 +766,24 @@ class ClassroomGRPOTrainer(Trainer):
         Save only the model, then delete any other checkpoint-* folders
         under the same `policy` directory so that only the latest remains.
         """
+        source = self.__dict__.pop("_first_policy_source", None)
+        if source is not None and self.state.global_step == source[0]:
+            reuse = False
+            if self.accelerator.is_main_process:
+                try:
+                    from src.grpo.policy_snapshot import verify_published_policy
+
+                    count = verify_published_policy(output_dir, source[1], source[0])
+                    logger.info(f"Reusing verified policy at {output_dir} ({count} exact tensors)")
+                    reuse = True
+                except Exception as exc:
+                    logger.info(f"Publishing policy normally at {output_dir}: {exc}")
+            decision = torch.tensor(int(reuse), device=self.accelerator.device, dtype=torch.uint8)
+            if torch.distributed.is_initialized():
+                torch.distributed.broadcast(decision, src=0)
+            if decision.item():
+                return
+
         CHECKPOINT_RE = re.compile(r"^checkpoint-\d+$")
         if self.accelerator.is_main_process:
 
