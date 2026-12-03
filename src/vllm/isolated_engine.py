@@ -74,6 +74,10 @@ class IsolatedEngine:
         self.close()
         for rank in range(self.replicas):
             env = os.environ.copy()
+            if self.native:
+                options = [v for v in env.get("PYTORCH_CUDA_ALLOC_CONF", "").split(",")
+                           if v and not v.startswith("expandable_segments:")]
+                env["PYTORCH_CUDA_ALLOC_CONF"] = ",".join(options + ["expandable_segments:True"])
             if self.replicas > 1:
                 group = self.devices[rank * self.shards:(rank + 1) * self.shards]
                 env["CUDA_VISIBLE_DEVICES"] = ",".join(group)
@@ -98,13 +102,7 @@ class IsolatedEngine:
         if self.processes:
             self.call_all([dict(op="sleep") for _ in self.processes])
 
-    def run_batch(self, messages, sampling_params, meta=None):
-        if not messages:
-            return []
-        if meta:
-            raise ValueError(
-                "Use disk policy snapshots with the isolated rollout worker"
-            )
+    def model_path(self):
         path = self.base
         if self.policy_dir:
             checkpoints = [
@@ -117,12 +115,35 @@ class IsolatedEngine:
                     "No published teacher policy snapshot in " + str(self.policy_dir)
                 )
             path = str(max(checkpoints)[1].resolve())
-        if self.current != path or not self.processes:
-            self.load(path)
-        params = {
-            k: getattr(sampling_params, k)
-            for k in ("n", "temperature", "top_k", "top_p", "max_tokens")
-        }
+        return path
+
+    def run_batch(self, messages, sampling_params, meta=None):
+        if not messages:
+            return []
+        if meta:
+            raise ValueError(
+                "Use disk policy snapshots with the isolated rollout worker"
+            )
+        path = self.model_path()
+        from src.vllm import rollout_cache
+        params = {k: getattr(sampling_params, k)
+                  for k in ("n", "temperature", "top_k", "top_p", "max_tokens")}
+        cache_path = rollout_cache.call_path(self, messages, params)
+        texts = rollout_cache.read(cache_path, len(messages), params["n"]) if cache_path else None
+        if texts is None:
+            if self.current != path or not self.processes:
+                self.load(path)
+            texts = self.generate_groups(messages, params, cache_path)
+            if cache_path:
+                rollout_cache.write(cache_path, texts)
+        elif cache_path:
+            print(f"Replayed classroom call {cache_path.name} ({len(texts)} trajectories)", flush=True)
+        return [
+            SimpleNamespace(outputs=[SimpleNamespace(text=t) for t in group])
+            for group in texts
+        ]
+
+    def generate_groups(self, messages, params, cache_path):
         indices = list(range(len(messages)))
         if self.replicas > 1:
             # Round-robin long and short histories across replicas before local token bucketing.
@@ -130,6 +151,13 @@ class IsolatedEngine:
         chunks = [indices[rank::self.replicas] for rank in range(self.replicas)]
         requests = [dict(op="generate", messages=[messages[i] for i in chunk],
                          params=params, sleep_after=self.sleep_after_batch) for chunk in chunks]
+        if cache_path:
+            # The previous draws may be restored without waking a worker. Reseed every
+            # new logical call; repeated prompts within a GRPO group get distinct draws.
+            from src.vllm.rollout_cache import digest
+            for rank, (request, chunk) in enumerate(zip(requests, chunks)):
+                request["seed"] = int(digest([cache_path.name, "replica", rank])[:15], 16)
+                request["prompt_seeds"] = [int(digest([cache_path.name, i])[:15], 16) for i in chunk]
         responses = self.call_all(requests)
         texts = [None] * len(messages)
         for chunk, replica_texts in zip(chunks, responses, strict=True):
@@ -139,10 +167,7 @@ class IsolatedEngine:
             len(group) != params["n"] for group in texts
         ):
             raise RuntimeError("Incomplete classroom rollout")
-        return [
-            SimpleNamespace(outputs=[SimpleNamespace(text=t) for t in group])
-            for group in texts
-        ]
+        return texts
 
 
 def shared_vllm_settings(model, settings):
@@ -211,7 +236,7 @@ def worker():
             template_args = {"enable_thinking": False} if req["disable_thinking"] else {}
         elif req["op"] == "generate":
             if native:
-                groups = engine.generate(req["messages"], req["params"]) if req["messages"] else []
+                groups = engine.generate(req["messages"], req["params"], seed=req.get("seed")) if req["messages"] else []
                 if req["sleep_after"]:
                     engine.sleep()
                 print(json.dumps([[o["text"] for o in g] for g in groups], ensure_ascii=False), file=replies, flush=True)
@@ -227,9 +252,11 @@ def worker():
                 }
                 for m in req["messages"]
             ]
-            outputs = llm.generate(
-                prompts, SamplingParams(**req["params"]), use_tqdm=False
-            )
+            if "prompt_seeds" in req:
+                params = [SamplingParams(**req["params"], seed=seed) for seed in req["prompt_seeds"]]
+            else:
+                params = SamplingParams(**req["params"])
+            outputs = llm.generate(prompts, params, use_tqdm=False)
             result = [[c.text for c in output.outputs] for output in outputs]
             if req["sleep_after"]:
                 llm.sleep(level=1)

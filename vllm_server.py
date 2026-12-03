@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from omegaconf import OmegaConf
 from hydra.core.config_store import ConfigStore
 from src.classroom import Classroom, Conversation
+from src.vllm.rollout_cache import training_batch
 from config.train_rl_model import RLModelTrainingConfig
 from src.utils.utils import init_logger
 
@@ -48,7 +49,7 @@ def sample_conversations(request: ConversationSampleRequest):
     answers = request.answers
     meta = request.meta
     conversations = None
-    with lock:
+    with lock, training_batch(classroom, problems, answers, meta):
         conversations = classroom.sample_conversations(
             problems=problems, answers=answers, meta=meta
         )

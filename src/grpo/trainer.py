@@ -38,9 +38,11 @@ import wandb
 import deepspeed
 import warnings
 from collections import defaultdict
+from copy import copy, deepcopy
 from functools import partial
 from datetime import timedelta
 from typing import Any, Callable, Optional, Sized, Union
+from types import SimpleNamespace
 
 import datasets
 import torch
@@ -83,6 +85,7 @@ from src.utils.shared_memory import create_shared_state_dict, get_shareable_vers
 from src.utils.utils import init_logger, _ForwardRedirection
 from src.grpo.config import ClassroomGRPOConfig
 from src.grpo.spark_logps import spark_token_logps
+from src.grpo.attention_memory import enable_bounded_spark_training
 
 logger = init_logger()
 
@@ -312,6 +315,9 @@ class ClassroomGRPOTrainer(Trainer):
             self.model_name_or_path, **model_init_kwargs
         )
 
+        if os.environ.get("SPARK_FORMAL_RESUME"):
+            enable_bounded_spark_training(model)
+
         # Enable gradient checkpointing if requested
         if args.gradient_checkpointing:
             model = self._enable_gradient_checkpointing(model, args)
@@ -325,6 +331,8 @@ class ClassroomGRPOTrainer(Trainer):
             self.ref_model = AutoModelForCausalLM.from_pretrained(
                 self.model_name_or_path, **model_init_kwargs
             )
+            if os.environ.get("SPARK_FORMAL_RESUME"):
+                enable_bounded_spark_training(self.ref_model)
 
         ################################################################################
         # Final setups
@@ -421,7 +429,19 @@ class ClassroomGRPOTrainer(Trainer):
         self.model.add_model_tags(self._tag_names)
 
         if self.ref_model is not None:
-            self.ref_model = prepare_deepspeed(self.ref_model, self.accelerator)
+            ref_accelerator = self.accelerator
+            if os.environ.get("SPARK_REF_CPU_OFFLOAD") == "1":
+                # TRL 0.16.1 reads only this plugin's DeepSpeed config when building
+                # the separate evaluation engine. Do not change the training plugin.
+                plugin = copy(self.accelerator.state.deepspeed_plugin)
+                plugin.deepspeed_config = deepcopy(plugin.deepspeed_config)
+                zero = plugin.deepspeed_config["zero_optimization"]
+                if zero["stage"] != 3:
+                    raise ValueError("Frozen reference parameter offload requires ZeRO-3")
+                zero["offload_param"] = {"device": "cpu", "pin_memory": True}
+                ref_accelerator = SimpleNamespace(state=SimpleNamespace(deepspeed_plugin=plugin))
+                logger.info("Frozen KL reference uses ZeRO-3 CPU parameter offload")
+            self.ref_model = prepare_deepspeed(self.ref_model, ref_accelerator)
 
     def _set_signature_columns_if_needed(self):
         if self._signature_columns is None:

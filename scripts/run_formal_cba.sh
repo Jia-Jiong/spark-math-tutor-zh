@@ -43,6 +43,7 @@ case ${1:-} in
     export SPARK_CLASSROOM_GPUS=0,1,2,3
     # Two independent streams of teacher trajectories, each fitting across two cards.
     export SPARK_NATIVE_REPLICAS=2 SPARK_CLASSROOM_SHARDS=2 SPARK_NATIVE_BATCH=8
+    export SPARK_REF_CPU_OFFLOAD=1
     export SPARK_NATIVE_TEACHER_PYTHON="$TRAIN_PYTHON"
     export TUTORRL_ROLLOUT_PYTHON="$root/mixed-screen/venv/bin/python"
     export SPARK_FORMAL_RESUME=1 DS_SKIP_CUDA_CHECK=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false

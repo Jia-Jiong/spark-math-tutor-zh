@@ -4,6 +4,7 @@ from src.vllm.isolated_engine import IsolatedEngine
 #####################################################################
 
 from functools import lru_cache
+import os
 import re
 import gc
 import torch
@@ -1078,6 +1079,12 @@ class Classroom:
         gc.collect()
         torch.cuda.empty_cache()
 
+        if os.environ.get("SPARK_REF_CPU_OFFLOAD") == "1":
+            # Backpropagation shares these devices. Release idle inference contexts and KV pools.
+            for actor in (self.teacher_model, self.student_model, self.judge_model):
+                if isinstance(actor, IsolatedEngine):
+                    actor.close()
+            logger.info("Released classroom workers before Spark optimizer updates")
         self.conversation_sets.append(conversations)
         return conversations
 
