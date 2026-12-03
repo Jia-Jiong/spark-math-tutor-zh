@@ -14,6 +14,7 @@ from transformers import AutoTokenizer
 from datasets import Dataset
 from src.grpo.config import ClassroomGRPOConfig
 from src.grpo.trainer import ClassroomGRPOTrainer
+from src.grpo.zero_retry import configure_formal_zero_retry
 from src.utils.utils import (
     construct_end_of_conversation_reward_func,
     construct_end_rm_reward_func,
@@ -159,6 +160,7 @@ def main(cfg: RLModelTrainingConfig):
         train_dataset=train_dataset,
         processing_class=tokenizer,
     )
+    configure_formal_zero_retry(trainer)
 
     last_ckpt = None
     if os.path.isdir(cfg.logging.save_dir):
