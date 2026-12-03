@@ -12,6 +12,7 @@ from types import SimpleNamespace
 class IsolatedEngine:
     def __init__(self, python, config, policy_dir=None, *, disable_thinking=False):
         self.native = bool(policy_dir and os.getenv("SPARK_NATIVE_TEACHER_PYTHON"))
+        self.shards = int(os.getenv("SPARK_CLASSROOM_SHARDS", "1")) if self.native else 1
         self.python = os.getenv("SPARK_NATIVE_TEACHER_PYTHON") if self.native else python
         self.base = config.model_name_or_path
         self.policy_dir = Path(policy_dir) if policy_dir else None
@@ -58,7 +59,9 @@ class IsolatedEngine:
         return json.loads(line)
 
     def sleep(self):
-        if self.process:
+        if self.shards > 1:
+            self.close()
+        elif self.process:
             self.request(dict(op="sleep"))
 
     def run_batch(self, messages, sampling_params, meta=None):
@@ -91,7 +94,7 @@ class IsolatedEngine:
             )
             self.request(
                 dict(
-                    op="load", native=self.native,
+                    op="load", native=self.native, shards=self.shards,
                     model=path,
                     tokenizer=self.base,
                     kwargs=self.settings,
@@ -108,9 +111,12 @@ class IsolatedEngine:
                 op="generate",
                 messages=messages,
                 params=params,
-                sleep_after=self.sleep_after_batch,
+                sleep_after=self.sleep_after_batch and self.shards == 1,
             )
         )
+        if self.shards > 1 and self.sleep_after_batch:
+            # Release all four CUDA contexts before the colocated student or judge wakes.
+            self.close()
         if len(texts) != len(messages) or any(
             len(group) != params["n"] for group in texts
         ):
@@ -136,7 +142,7 @@ def worker():
             native = req.get("native", False)
             if native:
                 from native_spark import NativeSpark
-                engine = NativeSpark(req["model"], req["tokenizer"])
+                engine = NativeSpark(req["model"], req["tokenizer"], devices=req.get("shards", 1))
                 print("true", file=replies, flush=True)
                 continue
             from vllm import LLM, SamplingParams

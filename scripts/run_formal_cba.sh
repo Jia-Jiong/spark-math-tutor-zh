@@ -61,6 +61,8 @@ case ${1:-} in
     if [[ $phase == night ]]; then
       (( $(date +%s) < deadline - 180 )) || exit 0
       export SPARK_CLASSROOM_GPUS=4,5,6,7
+    else
+      export SPARK_CLASSROOM_SHARDS=4
     fi
     export SPARK_NATIVE_TEACHER_PYTHON="$TRAIN_PYTHON"
     export TUTORRL_ROLLOUT_PYTHON="$root/mixed-screen/venv/bin/python"
@@ -68,6 +70,13 @@ case ${1:-} in
     export OMP_NUM_THREADS=2 HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_XET=1
     export WANDB_MODE=disabled HF_HOME="$root/formal-cba/hf"
     unset TUTOR_EVAL_API_KEY OPENAI_API_KEY
+    monitor_devices=$CUDA_VISIBLE_DEVICES
+    [[ $phase != night ]] || monitor_devices+=,4,5,6,7
+    /usr/bin/stdbuf -oL /usr/bin/nvidia-smi -i "$monitor_devices" \
+      --query-gpu=timestamp,index,utilization.gpu,memory.used,power.draw \
+      --format=csv,noheader,nounits -l 5 8>&- >>"$run/logs/gpu-$phase-5s.csv" &
+    monitor_pid=$!
+    trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
     for arm in spark_tutorrl spark_grpo_zero base; do
       [[ ! -e "$run/$arm.finished" ]] || continue
       echo "$(date -Is) $phase START $arm training=$CUDA_VISIBLE_DEVICES classroom=$SPARK_CLASSROOM_GPUS"

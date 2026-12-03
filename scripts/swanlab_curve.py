@@ -1,5 +1,7 @@
 """Publish rank-zero GRPO metrics while keeping the trainer independent of cloud login."""
 import argparse
+import csv
+from datetime import datetime
 import json
 import math
 import os
@@ -37,6 +39,8 @@ class ClassroomLog:
         self.path = path
         self.arm = arm
         self.offset = 0
+        self.first_start = None
+        self.active_from = None
         self.selected = False
         self.role = None
 
@@ -54,6 +58,12 @@ class ClassroomLog:
                 if start:
                     self.selected = start[1] == self.arm
                     self.role = None
+                    if self.selected:
+                        self.active_from = datetime.fromisoformat(text.split()[0]).timestamp()
+                        if self.first_start is None:
+                            self.first_start = self.active_from
+                if " FINISHED " + self.arm in text:
+                    self.selected = False
                 if not self.selected:
                     continue
                 turn = re.search(r"Executing turn (\d+): (Teacher|Student)", text)
@@ -63,6 +73,37 @@ class ClassroomLog:
                 if duration and self.role:
                     yield self.role, float(duration[1])
                     self.role = None
+
+
+def latest_gpus(log):
+    """Read the last complete device sweep without rescanning a growing file."""
+    count = 8 if log.path.stem == "night" else 4
+    path = log.path.with_name(f"gpu-{log.path.stem}-5s.csv")
+    if not path.exists() or not log.selected:
+        return None
+    with path.open("rb") as f:
+        end = f.seek(0, os.SEEK_END)
+        f.seek(max(0, end - 4096))
+        lines = f.read().decode().splitlines()
+    batch = []
+    latest = None
+    for row in csv.reader(lines, skipinitialspace=True):
+        if len(row) != 5 or not row[1].isdigit():
+            continue
+        index = int(row[1])
+        if index == 0:
+            batch = []
+        if index != len(batch):
+            continue
+        try:
+            timestamp = datetime.strptime(row[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
+            batch.append(float(row[2]))
+        except ValueError:
+            batch = []
+            continue
+        if len(batch) == count and timestamp >= log.active_from and time.time() - timestamp < 30:
+            latest = (timestamp, batch.copy())
+    return latest
 
 
 def main():
@@ -99,12 +140,21 @@ def main():
     # Replay durable step-numbered records on a reconnect; the SDK deduplicates resumed steps.
     last = 0
     logs = [ClassroomLog(code.parent / "logs" / name, args.arm) for name in ("night.log", "day.log")]
+    last_gpu_time = 0
     turns = {"teacher": 0, "student": 0}
     while True:
         for log in logs:
             for role, seconds in log.read():
                 turns[role] += 1
                 run.log({f"classroom/{role}_turn_seconds": seconds}, step=turns[role])
+        first = min((log.first_start for log in logs if log.first_start is not None), default=None)
+        for log in logs:
+            sample = latest_gpus(log)
+            if sample and sample[0] > last_gpu_time and first is not None:
+                last_gpu_time, percents = sample
+                metrics = {f"gpu/util_{i}_pct": val for i, val in enumerate(percents)}
+                metrics["gpu/allocated_mean_pct"] = sum(percents) / len(percents)
+                run.log(metrics, step=int(last_gpu_time - first))
         for step, row in sorted(records(ckpt, last).items()):
             metrics = {k: v for k, v in row.items()
                        if k != "step" and isinstance(v, (int, float)) and math.isfinite(v)}
