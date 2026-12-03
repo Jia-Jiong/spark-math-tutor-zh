@@ -23,7 +23,6 @@ StartLimitBurst=4
 [Service]
 Restart=on-failure
 RestartSec=45s
-ExecCondition="$code/scripts/run_formal_cba.sh" retry-allow
 ExecStopPost="$code/scripts/run_formal_cba.sh" retry-record
 EOF
     mv -f "$tmp" "$dropin/10-recovery.conf"
@@ -37,8 +36,8 @@ EOF
     systemd-run --user --no-ask-password --collect --unit="$unit" \
       --property=KillMode=control-group --property=TimeoutStopSec=15s \
       "$code/scripts/run_formal_cba.sh" four ;;
-  retry-allow|retry-record)
-    exec python3 "$code/scripts/formal_recovery.py" "${1#retry-}" "$run" "$code" ;;
+  retry-record)
+    exec python3 "$code/scripts/formal_recovery.py" record "$run" "$code" ;;
   curves)
     # This host stores its existing SwanLab login under the luobo Conda prefix.
     source "$HOME/miniconda3/etc/profile.d/conda.sh"
@@ -55,6 +54,12 @@ EOF
     exec >>"$run/logs/$phase.log" 2>&1
     exec 8>"$run/cba.lock"
     flock -n 8 || { echo "The formal queue is already owned by another process"; exit 1; }
+    # systemd 245 retries a rejected ExecCondition. A clean exit here disarms
+    # Restart=on-failure without allocating any GPU or starting another attempt.
+    if ! python3 "$code/scripts/formal_recovery.py" allow "$run" "$code"; then
+      echo "$(date -Is) Automatic recovery stopped; see $run/logs/recovery.jsonl"
+      exit 0
+    fi
     cd "$code"
     export SCREEN_ROOT="$root" TRAIN_PYTHON="$run/trainenv/bin/python"
     export PATH="$run/trainenv/bin:$HOME/miniconda3/envs/luobo/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin"
