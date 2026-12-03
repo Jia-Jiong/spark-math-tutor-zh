@@ -38,6 +38,7 @@ import wandb
 import deepspeed
 import warnings
 from collections import defaultdict
+from functools import partial
 from datetime import timedelta
 from typing import Any, Callable, Optional, Sized, Union
 
@@ -81,6 +82,7 @@ from src.utils.spark_template import START, BOT, END, is_spark, teacher_mask
 from src.utils.shared_memory import create_shared_state_dict, get_shareable_version
 from src.utils.utils import init_logger, _ForwardRedirection
 from src.grpo.config import ClassroomGRPOConfig
+from src.grpo.spark_logps import spark_token_logps
 
 logger = init_logger()
 
@@ -346,8 +348,7 @@ class ClassroomGRPOTrainer(Trainer):
         )
         self.epsilon = args.epsilon
         self.use_liger_loss = args.use_liger_loss
-        if self.use_liger_loss:
-            self._forward_redirection = _ForwardRedirection()
+        self._forward_redirection = _ForwardRedirection()
 
         # Tracks the number of iterations (forward + backward passes), including those within a gradient accumulation cycle.
         self._step = 0
@@ -651,9 +652,23 @@ class ClassroomGRPOTrainer(Trainer):
             0
         )  # Chunk inputs into smaller batches to reduce memory peak
         all_logps = []
+        unwrapped = self.accelerator.unwrap_model(model)
+        chunk_spark_head = (
+            getattr(unwrapped.config, "model_type", None) == "spark2_5"
+            and unwrapped.config.tie_word_embeddings
+            and not self.accelerator.native_amp  # AMP wrappers can upcast the original logits.
+        )
         for i in range(0, input_ids.size(0), batch_size):
             input_ids_batch = input_ids[i : i + batch_size]
             attention_mask_batch = attention_mask[i : i + batch_size]
+
+            if chunk_spark_head:
+                logps = self._forward_redirection(
+                    model, unwrapped, partial(spark_token_logps, unwrapped, self.temperature),
+                    input_ids_batch, attention_mask_batch, logits_to_keep,
+                )
+                all_logps.append(logps)
+                continue
 
             # We add 1 to `logits_to_keep` because the last logits of the sequence is later excluded
             logits = model(

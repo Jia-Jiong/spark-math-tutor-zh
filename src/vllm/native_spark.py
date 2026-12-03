@@ -25,6 +25,12 @@ class NativeSpark:
             path, trust_remote_code=True, torch_dtype=torch.bfloat16,
             attn_implementation="eager", device_map=self.placement,
         ).eval()
+        if self.sharded:
+            if __package__:
+                from .spark_prefill import enable_bounded_prefill
+            else:  # The isolated rollout subprocess imports native_spark as a standalone module.
+                from spark_prefill import enable_bounded_prefill
+            enable_bounded_prefill(self.model)
         self.tied_head = self.model.get_input_embeddings().weight is self.model.lm_head.weight
         self.model.config.use_cache = True
         self.model.generation_config.use_cache = True

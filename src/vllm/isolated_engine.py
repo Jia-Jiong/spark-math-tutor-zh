@@ -145,6 +145,40 @@ class IsolatedEngine:
         ]
 
 
+def shared_vllm_settings(model, settings):
+    """Budget each TP rank using its physical GPU's currently unclaimed memory."""
+    devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+    if os.environ.get("SPARK_NATIVE_REPLICAS") != "2" or len(devices) != 4:
+        return settings
+    stats = subprocess.check_output(
+        ["nvidia-smi", "-i", ",".join(devices), "--query-gpu=index,memory.free,memory.total",
+         "--format=csv,noheader,nounits"], text=True, timeout=10,
+    )
+    memory = {}
+    for line in stats.splitlines():
+        index, free, total = (field.strip() for field in line.split(","))
+        memory[index] = int(free), int(total)
+    if set(memory) != set(devices):
+        raise RuntimeError(f"vLLM memory inventory {sorted(memory)} differs from allocated GPUs {devices}")
+
+    guard_mib = 1536
+    cap = min(settings["gpu_memory_utilization"],
+              min((free - guard_mib) / total for free, total in memory.values()))
+    # vLLM fractions are relative to TOTAL memory. Round down, including its smaller
+    # per-rank CUDA initialization overhead in the reserved headroom.
+    cap = int(cap * 10000) / 10000
+    if cap <= 0:
+        raise RuntimeError(f"Cannot start {model} with {guard_mib} MiB headroom; available GPU memory: {memory}")
+    settings = dict(settings, gpu_memory_utilization=cap, enable_chunked_prefill=True,
+                    max_num_batched_tokens=2048, max_num_seqs=min(settings["max_num_seqs"], 32))
+    free_mib = {gpu: mem[0] for gpu, mem in memory.items()}
+    budgets = {gpu: int(cap * mem[1]) for gpu, mem in memory.items()}
+    print(f"Shared vLLM {Path(model).name}: free_MiB={free_mib} budgets_MiB={budgets} "
+          f"utilization={cap} reserve_MiB={guard_mib} batched_tokens=2048 "
+          f"max_num_seqs={settings['max_num_seqs']}", file=sys.stderr, flush=True)
+    return settings
+
+
 def worker():
     # CUDA workers and libraries are free to print logs. Reserve a separate fd for the JSON replies.
     replies = os.fdopen(os.dup(1), "w", buffering=1)
@@ -171,7 +205,8 @@ def worker():
                 print("true", file=replies, flush=True)
                 continue
             from vllm import LLM, SamplingParams
-            llm = LLM(model=req["model"], tokenizer=req["tokenizer"], **req["kwargs"])
+            settings = shared_vllm_settings(req["model"], req["kwargs"])
+            llm = LLM(model=req["model"], tokenizer=req["tokenizer"], **settings)
             tokenizer = llm.get_tokenizer()
             template_args = {"enable_thinking": False} if req["disable_thinking"] else {}
         elif req["op"] == "generate":
