@@ -13,5 +13,9 @@
   "teacher_max_tokens": 256,
   "judge_max_tokens": 512,
   "temperature": 0,
-  "seed": 42
+  "seed": 42,
+  "external_api_judge": {
+    "base_url": "https://api.llm.ustc.edu.cn/v1",
+    "model": "deepseek-flash"
+  }
 }

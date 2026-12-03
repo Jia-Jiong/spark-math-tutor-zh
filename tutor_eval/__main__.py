@@ -1,0 +1,171 @@
+import argparse
+import getpass
+import json
+import os
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+
+from fullscreen.inference import model_spec, weights
+
+from .data import DEFAULT_EXTERNAL, ROOT, external, split
+from .generate import CFG, collect, protocol
+from .io import ARMS
+from .judge import compare, grade, report_abc
+from .service import Endpoint, checkpoint_id, serve
+
+
+def device(role):
+    assigned = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+    index = 1 if role == "student" else 0
+    if len(assigned) <= index or not assigned[index]:
+        raise ValueError(
+            "Set CUDA_VISIBLE_DEVICES to allocated GPU IDs (two distinct IDs for collection)"
+        )
+    if role == "student" and assigned[0] == assigned[1]:
+        raise ValueError("Teacher and student must use different allocated devices")
+    return assigned[index]
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Spark live tutoring and portable two-judge evaluation"
+    )
+    sub = parser.add_subparsers(dest="action", required=True)
+    gen = sub.add_parser("collect")
+    gen.add_argument("arm", choices=ARMS)
+    gen.add_argument("--screen-dir", type=Path, required=True)
+    gen.add_argument("--external", type=Path, default=DEFAULT_EXTERNAL)
+    gen.add_argument("--checkpoint", type=Path)
+    gen.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Two questions and two histories, written under OUT/smoke",
+    )
+    judge = sub.add_parser("grade")
+    judge.add_argument("backend", choices=("glm", "deepseek"))
+    judge.add_argument("bundles", type=Path, nargs="+")
+    judge.add_argument(
+        "--api-url",
+        default=os.getenv("TUTOR_EVAL_API_URL", CFG["external_api_judge"]["base_url"]),
+    )
+    judge.add_argument(
+        "--api-model",
+        default=os.getenv("TUTOR_EVAL_API_MODEL", CFG["external_api_judge"]["model"]),
+    )
+    for command in (gen, judge):
+        command.add_argument("--out", type=Path, required=True)
+        command.add_argument("--workers", type=int, default=8)
+    paired = sub.add_parser("compare")
+    paired.add_argument("folder", type=Path)
+    table = sub.add_parser("report")
+    table.add_argument("export", type=Path)
+    args = parser.parse_args()
+    if args.action == "report":
+        print(json.dumps(report_abc(args.export), ensure_ascii=False, indent=2))
+        return
+    if args.action == "compare":
+        print(json.dumps(compare(args.folder), indent=2))
+        return
+    if args.workers < 1:
+        parser.error("--workers must be positive")
+    root = Path(os.getenv("SCREEN_ROOT", "/data/gaosunxiang/luobo_spark"))
+    models = Path(os.getenv("MODEL_ROOT", root / "models"))
+    py = os.getenv("EVAL_STUDENT_PYTHON", str(root / "mixed-screen/venv/bin/python"))
+    work = args.out / "work"
+    if args.action == "collect":
+        test, sha = split(args.screen_dir)
+        fixed = external(args.external)
+        if args.checkpoint and args.arm == "base":
+            parser.error("base always uses the registered official Spark weights")
+        common = protocol(sha)
+        if args.smoke:
+            test, fixed = test[:2], fixed[:2]
+            common["smoke"] = True
+            args.out = args.out / "smoke"
+            work = args.out / "work"
+        base = weights("spark", models)
+        qwen = weights("student", models)
+        gpu_t, gpu_s = device("teacher"), device("student")
+        path = (
+            base
+            if args.arm == "base"
+            else (args.checkpoint or ROOT / "checkpoints" / args.arm / "model")
+        )
+        teacher_id = (
+            model_spec("spark")["revision"]
+            if args.arm == "base"
+            else checkpoint_id(path)
+        )
+        spark_python = os.environ["TUTORRL_ROLLOUT_PYTHON"]
+
+        def student():
+            return serve(
+                py,
+                qwen,
+                qwen,
+                gpu_s,
+                "qwen-student",
+                work / "student.log",
+                student=True,
+            )
+
+        def teacher():
+            return serve(
+                spark_python, path, base, gpu_t, args.arm, work / (args.arm + ".log")
+            )
+
+        collect(
+            args.out,
+            args.arm,
+            teacher_id,
+            common,
+            test,
+            fixed,
+            student,
+            teacher,
+            args.workers,
+        )
+    else:
+        if args.backend == "deepseek":
+            if not args.api_url.startswith("https://"):
+                parser.error("The remote judge URL must use HTTPS")
+            token = os.getenv("TUTOR_EVAL_API_KEY")
+            if not token and sys.stdin.isatty():
+                token = getpass.getpass(f"API Key ({args.api_url}, hidden): ")
+            if not token:
+                parser.error(
+                    "Enter the API key in a terminal or set TUTOR_EVAL_API_KEY"
+                )
+            model = args.api_model
+            service = nullcontext(Endpoint(args.api_url, model, token))
+        else:
+            name = CFG["evaluation_judge"]
+            revision = json.loads((ROOT / "config/spark/revisions.json").read_text())[
+                name
+            ]
+            path = Path(
+                os.getenv("EVAL_GLM_PATH", models / name.split("/")[-1])
+            ).resolve()
+            # The deployment normally symlinks to a pinned HF snapshot; also allow a
+            # copied snapshot, recording its weight/config digest in all three reports.
+            model = {"name": name, "checkpoint": checkpoint_id(path)}
+            if path.parent.name == "snapshots":
+                if path.name != revision:
+                    raise ValueError(f"Unexpected GLM revision: {path}")
+                model["revision"] = revision
+            service = serve(
+                os.getenv("EVAL_GLM_PYTHON", py),
+                path,
+                path,
+                device("glm"),
+                name,
+                work / "glm.log",
+            )
+        with service as actor:
+            for bundle in args.bundles:
+                grade(bundle, args.out, args.backend, actor, model, args.workers)
+
+
+if __name__ == "__main__":
+    main()

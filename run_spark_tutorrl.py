@@ -62,7 +62,11 @@ def main():
         protocol = json.loads((screen_dir / "protocol.json").read_text())
         frozen = lock()
         screened = screen_dir / "train_10000.jsonl"
-        if (
+        if "test_500.jsonl" in result["files"]:
+            from tutor_eval.data import split as validated_split
+
+            validated_split(screen_dir)
+        elif (
             not result["complete"]
             or result["train"] < 1
             or result["screened"] != frozen["count"]

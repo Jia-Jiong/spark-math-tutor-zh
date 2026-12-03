@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Pull published server records as they arrive. Restarting reuses completed verdicts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+host=${1:-${EVAL_SSH_HOST:-}}
+if [[ -z "$host" && -f .eval-ssh-host ]]; then IFS= read -r host < .eval-ssh-host; fi
+: "${host:?Pass the GPU host alias or set EVAL_SSH_HOST}"
+out=${2:-"$PWD/../datasets/spark-tutor-evaluation"}
+remote=${3:-/data/gaosunxiang/luobo_spark/tutor-evaluation}
+tutor_key=${TUTOR_EVAL_API_KEY:-}
+unset TUTOR_EVAL_API_KEY
+if [[ -z "$tutor_key" ]]; then
+    printf '中科大平台 API Key（输入不回显） ' > /dev/tty
+    IFS= read -rs tutor_key < /dev/tty
+    printf '\n' > /dev/tty
+    : "${tutor_key:?API Key 为空}"
+fi
+python=${EVAL_PYTHON:-python3}
+finished=" "
+while true; do
+    if ! scripts/pull_tutor_eval.sh "$host" "$out" "$remote"; then
+        echo 'Server export unavailable; scoring available local bundles and retrying later' >&2
+    fi
+    ready=0
+    for arm in base spark_grpo_zero spark_tutorrl; do
+        folder="$out/export/$arm"
+        if [[ -f "$folder/main.jsonl.gz" && ! -f "$folder/socraticmath.jsonl.gz" && "$finished" != *" $arm-main "* ]]; then
+            TUTOR_EVAL_API_KEY="$tutor_key" "$python" -m tutor_eval grade deepseek "$folder/main.jsonl.gz" --out "$out"
+            finished+="$arm-main "
+        fi
+        if [[ -f "$folder/main.jsonl.gz" && -f "$folder/socraticmath.jsonl.gz" ]]; then
+            if [[ "$finished" != *" $arm "* ]]; then
+                TUTOR_EVAL_API_KEY="$tutor_key" "$python" -m tutor_eval grade deepseek "$folder/socraticmath.jsonl.gz" --out "$out"
+                finished+="$arm "
+            fi
+            if [[ -f "$folder/glm.report.json" && -f "$folder/glm.verdicts.jsonl.gz" ]]; then
+                ready=$((ready+1))
+            fi
+        fi
+    done
+    if [[ $ready -eq 3 ]]; then
+        exec "$python" -m tutor_eval report "$out/export"
+    fi
+    sleep 60
+done
