@@ -5,20 +5,40 @@ root=${SCREEN_ROOT:-/data/gaosunxiang/luobo_spark}
 run="$root/formal-cba"
 code=$(cd "$(dirname "$0")/.." && pwd -P)
 mkdir -p "$run/logs"
+unit=spark-cba-four
 case ${1:-} in
   launch)
     [[ $# -eq 1 ]] || { echo 'The fixed four-GPU queue takes no deadline.' >&2; exit 2; }
     loginctl enable-linger "$(id -un)"
     [[ $(loginctl show-user "$(id -un)" -p Linger --value) == yes ]]
     "$code/scripts/run_formal_cba.sh" curves
-    unit=spark-cba-four
-    if systemctl --user is-active --quiet "$unit.service"; then
-      echo "$unit.service already running"
-      exit 0
-    fi
+    # A runtime drop-in also protects an existing transient invocation without stopping it.
+    dropin="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user/$unit.service.d"
+    mkdir -p "$dropin"
+    tmp=$(mktemp "$dropin/recovery.XXXXXX")
+    cat >"$tmp" <<EOF
+[Unit]
+StartLimitIntervalSec=600
+StartLimitBurst=4
+[Service]
+Restart=on-failure
+RestartSec=45s
+ExecCondition="$code/scripts/run_formal_cba.sh" retry-allow
+ExecStopPost="$code/scripts/run_formal_cba.sh" retry-record
+EOF
+    mv -f "$tmp" "$dropin/10-recovery.conf"
+    systemctl --user daemon-reload
+    case $(systemctl --user show "$unit.service" -p ActiveState --value) in
+      active|activating|deactivating|reloading)
+        echo "$unit.service already managed"
+        exit 0 ;;
+    esac
+    python3 "$code/scripts/formal_recovery.py" reset "$run" "$code"
     systemd-run --user --no-ask-password --collect --unit="$unit" \
       --property=KillMode=control-group --property=TimeoutStopSec=15s \
       "$code/scripts/run_formal_cba.sh" four ;;
+  retry-allow|retry-record)
+    exec python3 "$code/scripts/formal_recovery.py" "${1#retry-}" "$run" "$code" ;;
   curves)
     # This host stores its existing SwanLab login under the luobo Conda prefix.
     source "$HOME/miniconda3/etc/profile.d/conda.sh"
@@ -58,6 +78,8 @@ case ${1:-} in
     trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
     for arm in spark_tutorrl spark_grpo_zero base; do
       [[ ! -e "$run/$arm.finished" ]] || continue
+      SPARK_OOM_RETRY_LEVEL=$(python3 "$code/scripts/formal_recovery.py" level "$run" "$code")
+      export SPARK_OOM_RETRY_LEVEL
       echo "$(date -Is) $phase START $arm training=$CUDA_VISIBLE_DEVICES classroom=$SPARK_CLASSROOM_GPUS"
       bash scripts/run_evaluated_arm.sh "$arm"
       touch "$run/$arm.finished"

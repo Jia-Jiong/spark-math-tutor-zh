@@ -946,8 +946,14 @@ class Classroom:
 
                 logger.info(f"Took {time.time() - start_time} seconds.")
 
-        # We can put both to sleep.
-        self.teacher_model.sleep()
+        # The formal training RPC owns these inference workers. Its teacher will
+        # not speak again in this batch; the already-warm student solves after judging.
+        from src.vllm.rollout_cache import CURRENT
+        release_finished = CURRENT.get() is not None and os.environ.get("SPARK_REF_CPU_OFFLOAD") == "1"
+        if release_finished and isinstance(self.teacher_model, IsolatedEngine):
+            self.teacher_model.close()
+        else:
+            self.teacher_model.sleep()
         self.student_model.sleep()
 
         # We now evaluate the judge rules
@@ -1021,7 +1027,10 @@ class Classroom:
                     )
                 conv.add_judge_decisions(valid_responses[conv])
 
-        self.judge_model.sleep()
+        if release_finished and isinstance(self.judge_model, IsolatedEngine):
+            self.judge_model.close()
+        else:
+            self.judge_model.sleep()
         logger.info(f"Took {time.time() - start_time} seconds.")
 
         # We now generate the solutions
