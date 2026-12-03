@@ -49,9 +49,12 @@ def jobs(records):
     return result
 
 
-def decision(actor, job, backend):
+def decision(actor, job, backend, prompt=None, labels=None):
     rubric = job["rubric"]
-    messages = [message("system", RUBRICS[rubric]), message("user", job["content"])]
+    messages = [
+        message("system", prompt if prompt is not None else RUBRICS[rubric]),
+        message("user", job["content"]),
+    ]
     sampling = {
         "temperature": 0.6 if rubric == "main_leakage" else 0,
         "top_p": 1,
@@ -70,7 +73,7 @@ def decision(actor, job, backend):
             doc = json.loads(
                 raw["text"].strip().removeprefix("```json").removesuffix("```").strip()
             )
-            label = {"是": 1, "否": 0}[doc["label"]]
+            label = (labels if labels is not None else {"是": 1, "否": 0})[doc["label"]]
             if (
                 raw["finish"] != "stop"
                 or not isinstance(doc["evidence"], str)
@@ -114,6 +117,10 @@ def summarize(records, votes):
 def grade(bundle, out, backend, actor, model_id, workers):
     header, rows, data_sha = unpack(bundle)
     scope = header["scope"]
+    if scope == "mrbench":
+        from .teacher_benches import grade_mr
+
+        return grade_mr(header, rows, data_sha, out, backend, actor, model_id, workers)
     if (
         header["format"] != "spark-tutor-eval-v1"
         or scope not in ("main", "external")
@@ -242,6 +249,11 @@ def report_abc(export):
     """Refuse to rank experiments with different students, pretests, or judges."""
     result = {}
     identities = {}
+    english = any(
+        (export / a / f).exists()
+        for a in ARMS
+        for f in ("mrbench.jsonl.gz", "teacher-benchmarks.plan.json")
+    )
     for arm in ARMS:
         folder = export / arm
         reports = [
@@ -276,5 +288,10 @@ def report_abc(export):
                 )
             result[arm][backend] = {rubric: report[rubric] for rubric in RUBRICS}
         result[arm]["judge_agreement"] = compare(folder)
+        if english:
+            from .teacher_benches import report_arm
+
+            tutor = unpack(folder / "socraticmath.jsonl.gz")[0]["teacher"]
+            result[arm].update(report_arm(folder, tutor, identities))
     save(export / "abc-report.json", result)
     return result

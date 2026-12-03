@@ -19,7 +19,7 @@ A 是官方教师，B 是零教学惩罚的 GRPO，C 是带教学惩罚的 GRPO�
 tmux new-session -d -s spark-abc 'bash scripts/run_evaluated_abc.sh > spark-abc.log 2>&1'
 ```
 
-整套入口依次完成 A 的生成、B 的训练和生成、C 的训练和生成，最后统一加载一次 GLM。逐组单独运行时，用 `scripts/run_evaluated_arm.sh base`、`scripts/run_evaluated_arm.sh spark_grpo_zero` 或 `scripts/run_evaluated_arm.sh spark_tutorrl`，每组导出后随即运行 GLM。B、C 的训练完成标记绑定训练文件和最终检查点；因评测中断重启会复用该检查点。评测按已完成的题、历史或裁判判决续跑。进程在服务器的 tmux 会话里运行，Mac 关机后仍可继续。
+整套入口依次完成 A 的评测、B 的训练和评测、C 的训练和评测。每组载入一次 GLM，评域内、SocraticMATH 和 MRBench。逐组单独运行时，用 `scripts/run_evaluated_arm.sh base`、`scripts/run_evaluated_arm.sh spark_grpo_zero` 或 `scripts/run_evaluated_arm.sh spark_tutorrl`，每组导出后随即运行 GLM。B、C 的训练完成标记绑定训练文件和最终检查点；因评测中断重启会复用该检查点。评测按已完成的题、历史或裁判判决续跑。进程在服务器的 tmux 会话里运行，Mac 关机后仍可继续。
 
 已有且已确认训练数据的检查点可直接使用 `python -m tutor_eval collect spark_tutorrl --checkpoint /path/to/checkpoint --screen-dir "$SCREEN_OUT" --out "$EVAL_OUT"`。首次上卡可在此命令末尾加 `--smoke`，使用两道留出题和两个固定历史，结果写入独立的 `smoke/` 目录。服务器在每组 `export/<arm>/` 中保留原始生成包、`math.json`、GLM 判决和报告；增量缓存和推理日志在 `work/`。
 
@@ -38,3 +38,27 @@ tmux new-session -d -s spark-abc 'bash scripts/run_evaluated_abc.sh > spark-abc.
 ```bash
 python3 -m tutor_eval grade deepseek ../datasets/spark-tutor-evaluation/export/base/socraticmath.jsonl.gz --out ../datasets/spark-tutor-evaluation
 ```
+
+## 上机下载与英文教师外测清单
+
+- [ ] 在已准备的训练环境运行下方命令。标准 A/B/C 入口也会在训练开始前自动执行。资源使用固定版本，缓存可复用。
+- [ ] 下载 MathTutorBench 官方代码、普通与 hard 两份对话数据、教学奖励模型 `eth-nlped/Qwen2.5-1.5B-pedagogical-rewardmodel` 和分词器。权重文件合计约 6.17 GB，整个模型快照所用文件约 6.19 GB（十进制）。
+- [ ] 下载 MRBench 的 BEA 2025 扩展版留出集 `mrbench_v3_testset.json` 和作者工具包的四维分级定义。沿用服务器已有的 GLM。
+- [ ] A 使用官方 Spark。B、C 各自在 GRPO 成功后复用本组 Spark 服务生成两套英文回复。每组在继续下一组前完成 MathTutorBench 奖励评分和 GLM 评分。API 读取已导出的文件，可与后续服务器工作并行。
+
+```bash
+python -m tutor_eval prepare-benchmarks --assets /data/gaosunxiang/luobo_spark/teacher-benchmarks
+```
+
+**MathTutorBench 教学子任务。** 引导学生逐步解题和按教学指令回复各有普通版 1,150 个位置、hard 版 327 个位置，每组教师共生成 2,954 条英文回复。四项各报一个胜率。作者的 Ped-RM 读取相同题目、解析和对话历史，分别给 Spark 回复与数据集参考教师回复打分。Spark 分数严格更高才计胜，平分计入分母。项目使用官方英文提示与停止词，通过 Spark 的 user 消息输入，关闭思考模式。报告需标为“MathTutorBench 四项教学子任务”，其中普通与 hard 有重叠，2,954 是应答次数。[作者代码与任务说明](https://github.com/eth-lre/mathtutorbench) · [官方评分权重](https://huggingface.co/eth-nlped/Qwen2.5-1.5B-pedagogical-rewardmodel)
+
+**MRBench 四维盲评。** 191 段固定英文历史，每组各生成 191 条新回复。两位裁判分别判断错误识别、错误定位、提供指导、下一步是否可执行。每维判 `Yes`、`To some extent` 或 `No`，保留原始判词与证据，报告各标签数量、Yes 比例和两位裁判逐维一致率。每组每位裁判各 764 次判定。两套英文基准都使用了 MathDial、Bridge 来源的对话，结果按基准分别报告。对外标为“MRBench BEA 2025 test，项目双裁判教师评测”；共享任务的宏 F1 评价的是裁判预测人工标签的能力。三组固定历史、输出上限、裁判判据和模型相同。[MRBench 官方数据](https://github.com/kaushal0494/UnifyingAITutorEvaluation/tree/main/BEA_Shared_Task_2025_Datasets) · [作者四维评测定义](https://github.com/kaushal0494/AITutor-EvalKit/blob/main/src/autoeval/utils/prompt.py)
+
+服务器单组的 `export/<arm>/` 包含两套原始回复、MathTutorBench 逐条奖励和分项报告、MRBench 逐条 GLM 判决。导出同时记录和实际训练集题面匹配的应答位置数，其检查范围为规范化题面精确匹配。Mac 同步脚本也会拉取这些结果。API 可以选在任一台机器运行，一份 `mrbench.jsonl.gz` 就足够。下面以已导出三组的服务器为例，终端提示时输入中科大 API Key。
+
+```bash
+out=/data/gaosunxiang/luobo_spark/tutor-evaluation
+python -m tutor_eval grade deepseek "$out"/export/*/mrbench.jsonl.gz --out "$out"
+```
+
+在 Mac 仍可直接用 `scripts/grade_on_mac.sh`。如果已在服务器完成 MRBench 的 API 评分，脚本能同步该判决并复用。单组结果为 `mathtutorbench.report.json`、`mrbench.glm.report.json` 和 `mrbench.deepseek.report.json`，三组完成后统一进入 `abc-report.json`。

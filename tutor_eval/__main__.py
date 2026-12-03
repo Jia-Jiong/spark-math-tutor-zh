@@ -3,7 +3,8 @@ import getpass
 import json
 import os
 import sys
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
+from functools import cache as remember
 from pathlib import Path
 
 from fullscreen.inference import model_spec, weights
@@ -38,6 +39,15 @@ def main():
     gen.add_argument("--external", type=Path, default=DEFAULT_EXTERNAL)
     gen.add_argument("--checkpoint", type=Path)
     gen.add_argument(
+        "--teacher-benchmarks", type=Path, help="Prepared English benchmark directory"
+    )
+    prepare = sub.add_parser("prepare-benchmarks")
+    prepare.add_argument("--assets", type=Path, required=True)
+    rewards = sub.add_parser("score-mathtutorbench")
+    rewards.add_argument("bundle", type=Path)
+    rewards.add_argument("--assets", type=Path, required=True)
+    rewards.add_argument("--out", type=Path, required=True)
+    gen.add_argument(
         "--smoke",
         action="store_true",
         help="Two questions and two histories, written under OUT/smoke",
@@ -61,6 +71,18 @@ def main():
     table = sub.add_parser("report")
     table.add_argument("export", type=Path)
     args = parser.parse_args()
+    if args.action == "prepare-benchmarks":
+        from .bench_assets import prepare as fetch
+
+        print(json.dumps(fetch(args.assets.resolve()), indent=2))
+        return
+    if args.action == "score-mathtutorbench":
+        from .bench_assets import prepared
+        from .teacher_benches import score_math
+
+        os.environ["CUDA_VISIBLE_DEVICES"] = device("teacher")
+        score_math(args.bundle, args.out, prepared(args.assets))
+        return
     if args.action == "report":
         print(json.dumps(report_abc(args.export), ensure_ascii=False, indent=2))
         return
@@ -84,6 +106,20 @@ def main():
             common["smoke"] = True
             args.out = args.out / "smoke"
             work = args.out / "work"
+        if args.teacher_benchmarks:
+            from .bench_assets import prepared
+            from .bench_tasks import TASKS
+            from .io import save
+
+            new_assets = prepared(args.teacher_benchmarks)
+            save(
+                args.out / "export" / args.arm / "teacher-benchmarks.plan.json",
+                {
+                    "arm": args.arm,
+                    "mathtutorbench": list(TASKS),
+                    "mrbench": ["glm", "deepseek"],
+                },
+            )
         base = weights("spark", models)
         qwen = weights("student", models)
         gpu_t, gpu_s = device("teacher"), device("student")
@@ -115,17 +151,36 @@ def main():
                 spark_python, path, base, gpu_t, args.arm, work / (args.arm + ".log")
             )
 
-        collect(
-            args.out,
-            args.arm,
-            teacher_id,
-            common,
-            test,
-            fixed,
-            student,
-            teacher,
-            args.workers,
-        )
+        with ExitStack() as stack:
+
+            @remember
+            def shared_teacher():
+                return stack.enter_context(teacher())
+
+            collect(
+                args.out,
+                args.arm,
+                teacher_id,
+                common,
+                test,
+                fixed,
+                student,
+                lambda: nullcontext(shared_teacher()),
+                args.workers,
+            )
+            if args.teacher_benchmarks:
+                from .teacher_benches import collect as collect_english
+
+                collect_english(
+                    args.out,
+                    args.arm,
+                    teacher_id,
+                    new_assets,
+                    shared_teacher,
+                    args.workers,
+                    args.smoke,
+                    args.screen_dir / "train_10000.jsonl",
+                )
     else:
         if args.backend == "deepseek":
             if not args.api_url.startswith("https://"):

@@ -24,6 +24,12 @@ while true; do
     ready=0
     for arm in base spark_grpo_zero spark_tutorrl; do
         folder="$out/export/$arm"
+        if [[ -f "$folder/mrbench.jsonl.gz" && "$finished" != *" $arm-mr "* ]]; then
+            if [[ ! -f "$folder/mrbench.deepseek.report.json" || ! -f "$folder/mrbench.deepseek.verdicts.jsonl.gz" ]]; then
+                TUTOR_EVAL_API_KEY="$tutor_key" "$python" -m tutor_eval grade deepseek "$folder/mrbench.jsonl.gz" --out "$out"
+            fi
+            finished+="$arm-mr "
+        fi
         if [[ -f "$folder/main.jsonl.gz" && ! -f "$folder/socraticmath.jsonl.gz" && "$finished" != *" $arm-main "* ]]; then
             TUTOR_EVAL_API_KEY="$tutor_key" "$python" -m tutor_eval grade deepseek "$folder/main.jsonl.gz" --out "$out"
             finished+="$arm-main "
@@ -33,7 +39,11 @@ while true; do
                 TUTOR_EVAL_API_KEY="$tutor_key" "$python" -m tutor_eval grade deepseek "$folder/socraticmath.jsonl.gz" --out "$out"
                 finished+="$arm "
             fi
-            if [[ -f "$folder/glm.report.json" && -f "$folder/glm.verdicts.jsonl.gz" ]]; then
+            if [[ -f "$folder/glm.report.json" && -f "$folder/glm.verdicts.jsonl.gz" &&
+                  ( ( ! -f "$folder/teacher-benchmarks.plan.json" && ! -f "$folder/mrbench.jsonl.gz" ) ||
+                    ( -f "$folder/mrbench.glm.report.json" && -f "$folder/mrbench.deepseek.report.json" &&
+                      -f "$folder/mrbench.glm.verdicts.jsonl.gz" && -f "$folder/mrbench.deepseek.verdicts.jsonl.gz" &&
+                      -f "$folder/mathtutorbench.report.json" && -f "$folder/mathtutorbench.jsonl.gz" ) ) ]]; then
                 ready=$((ready+1))
             fi
         fi

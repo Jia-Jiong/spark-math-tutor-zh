@@ -1,0 +1,37 @@
+{
+  "mathtutorbench": {
+    "repo": "https://github.com/eth-lre/mathtutorbench.git",
+    "revision": "6faed173ec2bef55cb899b2a3e0f93982f9cb176"
+  },
+  "mrbench": {
+    "url": "https://raw.githubusercontent.com/kaushal0494/UnifyingAITutorEvaluation/bbef521ddb875f2cc8a5ee798f4066965a7cfd8a/BEA_Shared_Task_2025_Datasets/mrbench_v3_testset.json",
+    "sha256": "5a73434fd9e1dfc73026e146d3709f95f2483a51a5e5b354bc96d981448d92cd",
+    "count": 191
+  },
+  "evalkit": {
+    "repo": "kaushal0494/AITutor-EvalKit",
+    "revision": "a71078456a90a7bb616f7c7e1de83f0bfbc44ab1",
+    "files": {
+      "src/autoeval/utils/prompt.py": "e95a08be9a54d54f7307bc921314d70cbfde2ccf"
+    }
+  },
+  "hub": {
+    "ped_rm": {
+      "repo": "eth-nlped/Qwen2.5-1.5B-pedagogical-rewardmodel",
+      "kind": "model",
+      "revision": "b1cf3e323398713e10ed88a4dbfa27f4a8f3b8dc",
+      "files": {
+        "added_tokens.json": 605,
+        "config.json": 853,
+        "merges.txt": 1671853,
+        "model-00001-of-00002.safetensors": 4996670464,
+        "model-00002-of-00002.safetensors": 1178231192,
+        "model.safetensors.index.json": 27749,
+        "special_tokens_map.json": 613,
+        "tokenizer.json": 11421896,
+        "tokenizer_config.json": 7336,
+        "vocab.json": 2776833
+      }
+    }
+  }
+}
