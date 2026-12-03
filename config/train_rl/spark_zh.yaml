@@ -6,7 +6,7 @@ teacher_model:
   attn_implementation: eager
   model_name_or_path: ${oc.env:SPARK_TEACHER,XHToken/Spark-X2.6-4B}
 student_model:
-  model_name_or_path: ${oc.env:SPARK_STUDENT,Qwen/Qwen3-4B-Instruct-2507}
+  model_name_or_path: ${oc.env:SPARK_STUDENT,Qwen/Qwen3.5-2B}
 judge_model:
   model_name_or_path: ${oc.env:SPARK_TRAIN_JUDGE,Qwen/Qwen2.5-14B-Instruct-AWQ}
 dataset:

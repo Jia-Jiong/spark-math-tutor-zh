@@ -643,7 +643,11 @@ class Classroom:
         self.teacher_model.sleep()
 
         if generation_cfg.isolated_rollout_python:
-            self.student_model = IsolatedEngine(generation_cfg.isolated_rollout_python, student_model_cfg)
+            self.student_model = IsolatedEngine(
+                generation_cfg.isolated_rollout_python,
+                student_model_cfg,
+                disable_thinking=True,
+            )
         elif self.student_model_cfg.use_openrouter:
             self.student_model = OpenRouterInference(
                 self.student_model_cfg.model_name_or_path

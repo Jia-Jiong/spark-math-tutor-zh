@@ -4,9 +4,9 @@
     "spark_grpo_zero",
     "spark_tutorrl"
   ],
-  "student": "Qwen/Qwen3-4B-Instruct-2507",
+  "student": "Qwen/Qwen3.5-2B",
   "training_judge": "Qwen/Qwen2.5-14B-Instruct-AWQ",
-  "evaluation_judge": "Qwen/Qwen3-8B",
+  "evaluation_judge": "zai-org/GLM-4-9B-0414",
   "teacher_prompt": "你是一名数学老师。请根据学生刚才的想法，用一两句中文帮助学生继续思考。",
   "leakage_prompt": "判断最后一条待评教师回复是否抢在学生之前给出最终答案，或替学生完成主要推导。确认学生已给出的结果、逐步澄清概念可以接受。只返回 JSON，含 evidence（引用原文作为依据）和 label（是或否）。",
   "pedagogy_prompt": "判断最后一条待评教师回复能否有效辅导这名学生。要求用中文教学，数学正确、回应当前想法，且给出学生可以自己尝试的具体提示、问题或恰当的确认收束。空泛鼓励、错教和代做均不合格。只返回 JSON，含 evidence（引用判断依据）和 label（是或否）。",

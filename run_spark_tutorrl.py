@@ -1,6 +1,7 @@
 """Start one published TutorRL training arm on a Linux four-GPU host."""
 
 import argparse
+import hashlib
 import json
 from itertools import islice
 import os
@@ -112,9 +113,26 @@ def main():
                 "Training file differs from the registered 10,000-family split"
             )
     env["TUTORRL_ZH_TRAIN_DIR"] = str(train_dir)
+    student = json.loads((ROOT / "config/spark/evaluation.json").read_text())["student"]
+    student_override = env.pop("SPARK_STUDENT", None)
+    model_root = Path(env.get("MODEL_ROOT", Path("/data") / Path.home().name / "luobo_spark/models"))
+    local_student = model_root / student.split("/")[-1]
+    explicit_path = student_override and student_override != student
+    if explicit_path:
+        local_student = Path(student_override).expanduser()
+    if explicit_path or local_student.is_dir():
+        config = local_student / "config.json"
+        if not config.is_file():
+            parser.error(f"SPARK_STUDENT must identify {student} or its local checkpoint: {config}")
+        raw = config.read_bytes()
+        # Git blob ID of config.json in the frozen Qwen3.5-2B snapshot.
+        config_id = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+        if config_id != "d30a15be1bbfd610f58ad80f1fbeb6778f58a80f":
+            parser.error(f"Student config at {local_student} differs from the pinned {student}")
+        env["SPARK_STUDENT"] = str(local_student.resolve())
     for key, model in [
         ("SPARK_TEACHER", "XHToken/Spark-X2.6-4B"),
-        ("SPARK_STUDENT", "Qwen/Qwen3.5-2B" if args.screen_dir else STUDENT),
+        ("SPARK_STUDENT", student),
         ("SPARK_TRAIN_JUDGE", "Qwen/Qwen2.5-14B-Instruct-AWQ"),
     ]:
         if key not in env:

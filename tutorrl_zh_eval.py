@@ -111,7 +111,9 @@ def main():
     parser.add_argument("task", choices=["generate", "leakage", "pedagogy", "report"])
     parser.add_argument("--arm", choices=["base", "spark_grpo_zero", "spark_tutorrl"])
     parser.add_argument("--url", default="http://localhost:8000/v1")
-    parser.add_argument("--db", type=Path, default=Path("socraticmath.sqlite"))
+    parser.add_argument(
+        "--db", type=Path, default=Path("socraticmath-glm-4-9b-0414.sqlite")
+    )
     args = parser.parse_args()
     cfg = json.loads(CONFIG.read_text())
     test_path = DATA / BANK_NAME / "socraticmath.scored.jsonl"
@@ -149,10 +151,8 @@ def main():
                     cfg["seed"],
                     cfg["temperature"],
                     cfg["judge_max_tokens"],
+                    {"chat_template": "model_default"},
                 ]
-                if role == "leakage":
-                    # Older leakage runs used the server's default thinking mode.
-                    settings[role].append({"enable_thinking": False})
         for key, value in settings.items():
             locked = json.dumps(value, ensure_ascii=False)
             db.execute("INSERT OR IGNORE INTO protocol VALUES (?,?)", (key, locked))
@@ -179,15 +179,13 @@ def main():
             return
         if not args.arm:
             parser.error("--arm is required for generation and grading")
-        model = args.arm if args.task == "generate" else cfg["evaluation_judge"]
-        run(
-            db,
-            test,
-            cfg,
-            args.task,
-            args.arm,
-            ChatServer(args.url, model, template_kwargs={"enable_thinking": False}),
-        )
+        if args.task == "generate":
+            actor = ChatServer(
+                args.url, args.arm, template_kwargs={"enable_thinking": False}
+            )
+        else:
+            actor = ChatServer(args.url, cfg["evaluation_judge"])
+        run(db, test, cfg, args.task, args.arm, actor)
 
 
 if __name__ == "__main__":

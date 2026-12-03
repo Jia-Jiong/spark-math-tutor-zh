@@ -10,10 +10,11 @@ from types import SimpleNamespace
 
 
 class IsolatedEngine:
-    def __init__(self, python, config, policy_dir=None):
+    def __init__(self, python, config, policy_dir=None, *, disable_thinking=False):
         self.python = python
         self.base = config.model_name_or_path
         self.policy_dir = Path(policy_dir) if policy_dir else None
+        self.disable_thinking = bool(policy_dir) or disable_thinking
         cfg = config.vllm
         self.settings = dict(
             tensor_parallel_size=cfg.number_of_gpus_per_instance,
@@ -89,7 +90,7 @@ class IsolatedEngine:
                     model=path,
                     tokenizer=self.base,
                     kwargs=self.settings,
-                    teacher=bool(self.policy_dir),
+                    disable_thinking=self.disable_thinking,
                 )
             )
             self.current = path
@@ -130,7 +131,7 @@ def worker():
         if req["op"] == "load":
             llm = LLM(model=req["model"], tokenizer=req["tokenizer"], **req["kwargs"])
             tokenizer = llm.get_tokenizer()
-            template_args = {"enable_thinking": False} if req["teacher"] else {}
+            template_args = {"enable_thinking": False} if req["disable_thinking"] else {}
         elif req["op"] == "generate":
             if sleeping:
                 llm.wake_up()

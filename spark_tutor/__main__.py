@@ -10,7 +10,7 @@ from .evaluation import CONDITIONS, check_training_protocol, evaluate, summarize
 from .io import digest, rows, validate, write_rows
 
 ROLES = {
-    "student": ("http://localhost:8102/v1", "Qwen/Qwen3-4B-Instruct-2507"),
+    "student": ("http://localhost:8102/v1", "Qwen/Qwen3.5-2B"),
     "judge": ("http://localhost:8103/v1", "Qwen/Qwen2.5-7B-Instruct"),
 }
 

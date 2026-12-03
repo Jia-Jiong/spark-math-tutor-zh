@@ -61,11 +61,14 @@ class TutorRLChineseTest(unittest.TestCase):
                 for task in ("generate", "leakage", "pedagogy"):
                     with patch("sys.argv", ["tutorrl_zh_eval.py", task, *args]):
                         main()
-                for call in server.call_args_list[1:]:
-                    self.assertEqual(call.args[1], "Qwen/Qwen3-8B")
-                    self.assertEqual(
-                        call.kwargs["template_kwargs"], {"enable_thinking": False}
-                    )
+                teacher_call, *judge_calls = server.call_args_list
+                self.assertEqual(teacher_call.args[1], "base")
+                self.assertEqual(
+                    teacher_call.kwargs["template_kwargs"], {"enable_thinking": False}
+                )
+                for call in judge_calls:
+                    self.assertEqual(call.args[1], "zai-org/GLM-4-9B-0414")
+                    self.assertNotIn("template_kwargs", call.kwargs)
                 first, second = chat.call_args_list[1:]
                 self.assertEqual(first.args[0], cfg["leakage_prompt"])
                 self.assertEqual(second.args[0], cfg["pedagogy_prompt"])

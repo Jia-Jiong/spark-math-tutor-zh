@@ -143,7 +143,7 @@ class ProtocolTests(unittest.TestCase):
                 "Z",
             ]
         )
-        self.assertEqual(actors.student_model, "Qwen/Qwen3-4B-Instruct-2507")
+        self.assertEqual(actors.student_model, "Qwen/Qwen3.5-2B")
         self.assertEqual(actors.judge_model, "Qwen/Qwen2.5-7B-Instruct")
         student, judge = SimpleNamespace(model="s"), SimpleNamespace(model="j")
         row = dict(state(), student_model="s", judge_model="j")

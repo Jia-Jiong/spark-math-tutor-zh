@@ -41,10 +41,10 @@ export SCALE_ROOT="$DATA_ROOT/scale"
 mkdir -p "$RUN_ROOT"
 ~~~
 
-将官方 Spark 权重放在 $MODEL_ROOT/Spark-X2.6-4B。首轮学生固定为 Qwen3-4B-Instruct-2507，训练及评测复用同一个 Qwen2.5-7B-Instruct 裁判服务。三个模型权重合计约 31.5 GB。默认服务名为对应的 Qwen 模型 ID，默认端口分别为 8102、8103。也可用固定快照启动服务，并为服务名加上实际 revision。代码核对服务名，底层权重须由部署者固定。以下用两个别名演示，分别在两个终端启动。GPU 0 做教师采样和更新，GPU 1 可供独立回放或调试。
+将官方 Spark 权重放在 $MODEL_ROOT/Spark-X2.6-4B。课堂学生固定为 Qwen3.5-2B。下列命令使用早期回放工具的 Qwen2.5-7B-Instruct 裁判服务。正式两组 GRPO 的训练裁判和三组终评详见 [README](README.md)。默认服务名为对应的 Qwen 模型 ID，默认端口分别为 8102、8103。也可用固定快照启动服务，并为服务名加上实际 revision。代码核对服务名，底层权重须由部署者固定。以下用两个别名演示，分别在两个终端启动。GPU 0 做教师采样和更新，GPU 1 可供独立回放或调试。
 
 ~~~bash
-CUDA_VISIBLE_DEVICES=2 vllm serve "$MODEL_ROOT/Qwen3-4B-Instruct-2507" --served-model-name student-v1 --port 8102
+CUDA_VISIBLE_DEVICES=2 vllm serve "$MODEL_ROOT/Qwen3.5-2B" --served-model-name student-v1 --port 8102
 CUDA_VISIBLE_DEVICES=3 vllm serve "$MODEL_ROOT/Qwen2.5-7B-Instruct" --served-model-name train-judge-v1 --port 8103
 ~~~
 
