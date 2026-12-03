@@ -79,6 +79,18 @@ def training_batch(classroom, problems, answers, meta):
                       native_batch=os.environ.get("SPARK_NATIVE_BATCH"), problems=problems, answers=answers))
     folder = arm / "rollout-cache" / policy.name / key
     folder.mkdir(parents=True, exist_ok=True)
+    # Keep enough provenance to explain a cache miss without storing a second
+    # copy of the training questions. The identity format and cache key stay stable.
+    manifest = folder / "identity.json"
+    if not manifest.exists():
+        with NamedTemporaryFile("w", dir=folder, delete=False) as staging:
+            json.dump(dict(key=key, split=sha, arm=arm.name, step=policy.name, roles=identities,
+                           question_order=digest(problems), answer_order=digest(answers),
+                           native_batch=os.environ.get("SPARK_NATIVE_BATCH")),
+                      staging, ensure_ascii=False, sort_keys=True)
+            staging.flush()
+            os.fsync(staging.fileno())
+        os.replace(staging.name, manifest)
     token = CURRENT.set((folder, {id(engine): role for role, engine in engines.items()}, Counter()))
     try:
         yield

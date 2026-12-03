@@ -678,15 +678,34 @@ class ClassroomGRPOTrainer(Trainer):
             and unwrapped.config.tie_word_embeddings
             and not self.accelerator.native_amp  # AMP wrappers can upcast the original logits.
         )
+        trim_right = (
+            chunk_spark_head and os.environ.get("SPARK_FORMAL_RESUME") == "1"
+            and int(os.environ.get("SPARK_OOM_RETRY_LEVEL", "0")) > 0
+            and logits_to_keep == input_ids.size(1) - 1 and logits_to_keep > 0
+        )
         for i in range(0, input_ids.size(0), batch_size):
             input_ids_batch = input_ids[i : i + batch_size]
             attention_mask_batch = attention_mask[i : i + batch_size]
 
             if chunk_spark_head:
+                keep = logits_to_keep
+                if trim_right:
+                    # Mask holes can occur inside a transcript. Only remove columns
+                    # strictly beyond the last active token across this microbatch.
+                    live_columns = attention_mask_batch.any(dim=0).nonzero(as_tuple=True)[0]
+                    width = max(2, int(live_columns[-1]) + 1) if live_columns.numel() else 2
+                    keep = width - 1
+                    input_ids_batch = input_ids_batch[:, :width]
+                    attention_mask_batch = attention_mask_batch[:, :width]
                 logps = self._forward_redirection(
                     model, unwrapped, partial(spark_token_logps, unwrapped, self.temperature),
-                    input_ids_batch, attention_mask_batch, logits_to_keep,
+                    input_ids_batch, attention_mask_batch, keep,
                 )
+                if trim_right:
+                    # Score all masked targets consistently as zero, even when reference
+                    # and policy use different microbatch sizes for the same rows.
+                    logps = logps.masked_fill(attention_mask_batch[:, 1:] == 0, 0)
+                    logps = torch.nn.functional.pad(logps, (0, logits_to_keep - keep))
                 all_logps.append(logps)
                 continue
 
