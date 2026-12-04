@@ -1,6 +1,7 @@
 """Start one published TutorRL training arm on a Linux four-GPU host."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 from itertools import islice
@@ -142,35 +143,6 @@ def main():
             env[key] = snapshot_download(
                 model, revision=revisions[model], local_files_only=True
             )
-    if args.arm == "spark_tutorrl":
-        from src.utils.training_judge import REPO, resolve
-
-        judge = resolve(env.get("SPARK_TRAIN_JUDGE"), model_root, revisions[REPO], snapshot_download)
-        env["SPARK_TRAIN_JUDGE"] = str(judge)
-        judge_python = env.get("SPARK_TRAIN_JUDGE_PYTHON", str(rollout_python))
-        if not Path(judge_python).is_absolute() or not os.access(judge_python, os.X_OK):
-            parser.error("SPARK_TRAIN_JUDGE_PYTHON must point to an executable vLLM interpreter")
-        env["SPARK_TRAIN_JUDGE_PYTHON"] = judge_python
-        preflight = subprocess.run(
-            [judge_python, "-m", "src.utils.training_judge", str(judge)],
-            check=True, stdout=subprocess.PIPE, text=True, env=env,
-        )
-        packages = json.loads(preflight.stdout.strip().splitlines()[-1])
-        meta = {"repo": REPO, "revision": revisions[REPO], "local_path": str(judge),
-                "packages": packages,
-                "enable_thinking": False, "vllm_python": judge_python,
-                "tensor_parallel_size": 4, "votes": {"leak": "any of 2", "style": "both of 2"}}
-        tag = ("smoke-" if args.smoke else "") + args.arm
-        record = ROOT / "checkpoints" / tag / "training-judge.json"
-        record.parent.mkdir(parents=True, exist_ok=True)
-        if record.exists() and json.loads(record.read_text()) != meta:
-            parser.error("Cannot resume a run with a different training judge")
-        if not record.exists():
-            with tempfile.NamedTemporaryFile(mode="w", dir=record.parent, delete=False) as tmp:
-                json.dump(meta, tmp, indent=2)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp.name, record)
     offline = env.get("SPARK_OFFLINE_C_ARCHIVE")
     if offline and (args.arm != "spark_grpo_zero" or args.smoke):
         parser.error("Classroom replay is only available for formal B")
@@ -185,7 +157,6 @@ def main():
         )
     if env.get("SPARK_FORMAL_RESUME"):
         common.append("logging.save_steps=2")
-    classroom_env = dict(env, CUDA_VISIBLE_DEVICES=env.get("SPARK_CLASSROOM_GPUS", env.get("CUDA_VISIBLE_DEVICES", "")))
     # Variable-length GRPO microbatches can fragment the trainer's allocator.
     # vLLM sleep mode uses its own CUDA memory pool in the separate classroom.
     if env.get("SPARK_FORMAL_RESUME") == "1" and int(env.get("SPARK_TRAIN_MEMORY_LEVEL", "0")) > 0:
@@ -193,7 +164,15 @@ def main():
                    if opt and not opt.startswith("expandable_segments:")]
         env["PYTORCH_CUDA_ALLOC_CONF"] = ",".join([*options, "expandable_segments:True"])
     server = None
+    preparation = ExitStack()
     try:
+        if args.arm == "spark_tutorrl":
+            from src.utils.training_judge import REPO, background_judge
+            tag = ("smoke-" if args.smoke else "") + args.arm
+            record = ROOT / "checkpoints" / tag / "training-judge.json"
+            preparation.enter_context(background_judge(env, model_root, revisions[REPO], record))
+        classroom_env = dict(env, CUDA_VISIBLE_DEVICES=env.get("SPARK_CLASSROOM_GPUS", env.get("CUDA_VISIBLE_DEVICES", "")))
+
         if not offline:
             server = subprocess.Popen(
                 [sys.executable, "vllm_server.py", *common], start_new_session=True, env=classroom_env
@@ -227,6 +206,7 @@ def main():
             except ProcessLookupError:
                 pass
             server.wait()
+        preparation.close()
         if smoke_data:
             smoke_data.cleanup()
 

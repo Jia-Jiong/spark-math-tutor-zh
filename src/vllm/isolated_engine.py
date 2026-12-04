@@ -7,12 +7,52 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
+
+
+def await_judge_weights(status_path, model_path):
+    """Wait only at the first actual ballot, also before consuming cached ballots."""
+    from src.vllm.rollout_cache import pinned_judge_release
+
+    expected = pinned_judge_release()
+    deadline = time.monotonic() + 8 * 3600  # Below the trainer's ten-hour distributed barrier.
+    announced = False
+    while True:
+        # The launcher publishes the initial status before spawning the classroom.
+        status = json.loads(Path(status_path).read_text())
+        if (status["repo"] != expected["repo"] or status["revision"] != expected["revision"]
+                or Path(status["local_path"]).resolve() != Path(model_path).resolve()):
+            raise RuntimeError("Judge preparation status belongs to a different release or directory")
+        if status["state"] == "ready":
+            fingerprint = status["fingerprint"]
+            if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(
+                    char not in "0123456789abcdef" for char in fingerprint):
+                raise RuntimeError("Missing verified judge model fingerprint")
+            return fingerprint
+        if status["state"] == "failed":
+            raise RuntimeError(f"Judge preparation failed: {status.get('error', 'see preparation log')}")
+        if status["state"] != "preparing":
+            raise RuntimeError(f"Unrecognized judge preparation state: {status['state']!r}")
+        if not announced:
+            print("Classroom finished; waiting for the verified local training judge", flush=True)
+            announced = True
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Training judge still preparing after eight hours: {status_path}")
+        try:
+            os.kill(status["prep_pid"], 0)
+        except ProcessLookupError as error:
+            # Re-read the atomically published status in case the worker just finished.
+            if json.loads(Path(status_path).read_text())["state"] != "preparing":
+                continue
+            raise RuntimeError("Training judge preparation worker exited without a result") from error
+        time.sleep(2)
 
 
 class IsolatedEngine:
     def __init__(self, python, config, policy_dir=None, *, disable_thinking=False, training_judge=False, student=False):
         self.training_judge = training_judge
+        self.verified_judge = None
         self.native = bool(policy_dir and os.getenv("SPARK_NATIVE_TEACHER_PYTHON"))
         self.shards = int(os.getenv("SPARK_CLASSROOM_SHARDS", "1")) if self.native else 1
         self.replicas = int(os.getenv("SPARK_NATIVE_REPLICAS", "1")) if self.native else 1
@@ -136,7 +176,9 @@ class IsolatedEngine:
         from src.vllm import rollout_cache
         params = {k: getattr(sampling_params, k)
                   for k in ("n", "temperature", "top_k", "top_p", "max_tokens")}
-        cache_path = rollout_cache.call_path(self, messages, params)
+        if self.training_judge and self.verified_judge is None and os.getenv("SPARK_JUDGE_PREP_STATUS"):
+            self.verified_judge = await_judge_weights(os.environ["SPARK_JUDGE_PREP_STATUS"], path)
+        cache_path = rollout_cache.call_path(self, messages, params, verified_judge=self.verified_judge)
         texts = rollout_cache.read(cache_path, len(messages), params["n"]) if cache_path else None
         if texts is None:
             if self.current != path or not self.processes:

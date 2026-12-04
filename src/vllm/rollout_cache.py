@@ -83,6 +83,15 @@ def prompt_revision(cfg, *, judges=False):
     return digest(hashes if judges else [hashes, list(cfg.student_names), list(cfg.student_names_en or []), cfg.use_thinking])
 
 
+@lru_cache(maxsize=1)
+def pinned_judge_release():
+    from src.utils.training_judge import REPO, WEIGHT_MANIFEST_SHA256
+
+    revisions = Path(__file__).resolve().parents[2] / "config/spark/revisions.json"
+    return {"repo": REPO, "revision": json.loads(revisions.read_text())[REPO],
+            "weights_sha256": WEIGHT_MANIFEST_SHA256}
+
+
 @contextmanager
 def training_batch(classroom, problems, answers, meta, languages=None):
     if not os.environ.get("SPARK_FORMAL_RESUME") or meta:
@@ -101,12 +110,18 @@ def training_batch(classroom, problems, answers, meta, languages=None):
         raise ValueError("Formal training batch contains an unregistered (problem, answer, language)")
     policy = Path(teacher.model_path())
     engines = {key: getattr(classroom, key + "_model") for key in ("teacher", "student", "judge")}
-    identities = {role: dict(model=fingerprint_model(policy if role == "teacher" else engine.base,
-                                                          verify_training_judge=(role == "judge" and
-                                                                                  classroom.generation_cfg.unanimous_style)),
-                             tokenizer_base=str(Path(engine.base).resolve()), thinking=engine.disable_thinking,
-                             replicas=engine.replicas, shards=engine.shards, tp=engine.settings["tensor_parallel_size"])
-                  for role, engine in engines.items()}
+    identities = {}
+    for role, engine in engines.items():
+        if role == "judge" and os.getenv("SPARK_JUDGE_PREP_STATUS"):
+            # Teachers and students can generate/cache while these weights are downloading.
+            # The first judge call binds its outputs to the actual verified model fingerprint.
+            model = pinned_judge_release()
+        else:
+            model = fingerprint_model(policy if role == "teacher" else engine.base,
+                                      verify_training_judge=role == "judge" and classroom.generation_cfg.unanimous_style)
+        identities[role] = dict(model=model, tokenizer_base=str(Path(engine.base).resolve()),
+                                thinking=engine.disable_thinking, replicas=engine.replicas,
+                                shards=engine.shards, tp=engine.settings["tensor_parallel_size"])
     # The teacher uses the original tokenizer when loading an updated checkpoint.
     identities["teacher"]["base"] = fingerprint_model(teacher.base)
     prompt_sha = prompt_revision(classroom.generation_cfg)
@@ -136,14 +151,17 @@ def training_batch(classroom, problems, answers, meta, languages=None):
         CURRENT.reset(token)
 
 
-def call_path(engine, messages, params):
+def call_path(engine, messages, params, *, verified_judge=None):
     batch = CURRENT.get()
     if batch is None:
         return None
     folder, roles, counters = batch
     role = roles[id(engine)]
     counters[role] += 1
-    key = digest([folder.name, role, counters[role], messages, params])
+    identity = [folder.name, role, counters[role], messages, params]
+    if verified_judge is not None:
+        identity.append(verified_judge)
+    key = digest(identity)
     return folder / f"{role}-{counters[role]:03d}-{key}.json.gz"
 
 

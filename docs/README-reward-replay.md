@@ -21,10 +21,15 @@ mkdir -p "$run"
 git clone --branch cab-bilingual-qwen38-27b --single-branch https://github.com/Jia-Jiong/spark-math-tutor-zh.git "$run/code"
 uv venv --python 3.12 "$run/judge-env"
 uv pip install --python "$run/judge-env/bin/python" --torch-backend auto 'vllm>=0.17.0' 'transformers>=5.8.0'
-"$run/judge-env/bin/hf" download Qwen/Qwen3.8-27B-FP8 --revision c3a462cc3d38cf351f3b26cbd763469eeb74ef81 --local-dir "$root/models/Qwen3.8-27B-FP8"
 ```
 
 四卡空出后，在新版克隆里运行 `scripts/run_formal_cba.sh launch`。旧服务仍在运行或等待相同 GPU 时，入口会退出。新版 B 读取新版 C 的 `code/checkpoints/spark_tutorrl/rollout-cache`，这些课堂独立于轮换的优化器 checkpoint 目录。断线后由用户 systemd 服务管理本轮队列。服务器结果在 `$run/tutor-evaluation/export`。
+
+**运行时下载。** 提前装好独立的裁判环境即可。C 启动时，后台准备固定版本的 Qwen3.8-27B-FP8，同时四张卡生成第一批课堂和学生课后八答。66 个权重分片共 30,866,866,928 字节（30.87 GB / 28.75 GiB）。权重齐备、校验和及运行环境验证通过后，首次判票才会使用裁判。已有完整权重会在本地校验后复用。下载失败时，首批已完成的师生采样保留在 C 缓存里，恢复队列时复用。A 和离线 B 均不需要下载训练裁判。
+
+以旧日志中 21 个完整批次为参照，逐批相加的“师生对话 + 课后八答”耗时中位数为 19 分 08 秒。若实际持续下载速度为 20 MB/s，30.87 GB 权重的纯传输约 25 分 43 秒；若首批也用 19 分钟，可与传输重叠约 19 分钟，剩余约 7 分钟再加校验及加载开销。下载只发生一次；后续批次仍要加载本地权重并判票。
+
+**为何保留在线 C。** 第 1 批课堂由原始教师采样，泄题和风格投票与课后八答一起决定这批奖励；两步更新之后，下一批课堂由更新后的教师采样。提前用原始教师生成所有课堂会把 C 改为固定数据上的离线训练。B 正好复用这些由 C 历任教师生成的课堂，去掉处罚再训练。调换 A 与 B 的顺序只会改变哪个比较结果先出来。
 
 **耗时依据。** 旧四卡日志的 21 个未从缓存重播的批次中，各阶段耗时中位数分别是教师发言 7 分 14 秒、学生课堂发言 3 分 07 秒、课后八答 8 分 08 秒、原 14B 裁判 2 分 10 秒。新版默认学生采用两个双卡推理副本，分别处理不同课堂；教师仍为两个双卡副本。课后八答结束即释放学生推理进程，再把四卡交给 27B 裁判。裁判一次请求同一判据的两张票，缺几票只补几票。保留原来的采样数，不能将减少到四答所估算的节省计入新版。新版实时吞吐和整体耗时需实机验证。终评时三个教师副本分别使用 0、2、3 号卡，学生用 1 号卡，同题固定到同一副本。要比较原学生拓扑，可在开始新的一轮前设 `SPARK_STUDENT_REPLICAS=1`，恢复同一轮时保持原设置。
 
