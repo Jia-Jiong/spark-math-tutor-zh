@@ -1,4 +1,6 @@
 """Bound systemd retries by durable GRPO progress and keep the latest failure on disk."""
+import fcntl
+import hashlib
 import json
 import os
 import sys
@@ -8,6 +10,39 @@ from tempfile import NamedTemporaryFile
 
 
 MAX_RETRIES = 2
+
+
+def bind_run(run, code):
+    """Seal executable training/evaluation sources before creating any formal results."""
+    signature = hashlib.sha256()
+    patterns = ("train_rl.py", "run_spark_tutorrl.py", "vllm_server.py", "src/classroom.py",
+                "src/grpo/**/*.py", "src/utils/**/*.py", "src/vllm/**/*.py", "config/train_rl_model.py",
+                "config/train_rl/*.yaml", "config/deepspeed/zero3_4GPU.yaml", "config/spark/evaluation.json",
+                "config/spark/teacher_benchmarks.json", "config/spark/revisions.json", "prompt_templates/en/*.txt",
+                "prompt_templates/zh/*.txt", "tutor_eval/**/*.py", "fullscreen/scoring.py", "spark_tutor/data.py")
+    sources = sorted({path for pattern in patterns for path in code.glob(pattern) if path.is_file()})
+    if not sources or not (code / "train_rl.py").is_file():
+        raise ValueError(f"Missing CAB training sources in {code}")
+    for path in sources:
+        signature.update(str(path.relative_to(code)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    expected = dict(protocol="cab-bilingual-fixed-policy-replay-v1", source_sha256=signature.hexdigest())
+    marker = run / "cab-protocol.json"
+    with (run / ".cab-protocol.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if marker.exists():
+            if json.loads(marker.read_text()) != expected:
+                raise ValueError(f"CAB algorithm or evaluation code changed in {run}; use a fresh sibling run/code checkout")
+            return
+        result_dirs = [code / "checkpoints" / arm for arm in ("spark_tutorrl", "spark_grpo_zero", "base")]
+        result_dirs += [run / "tutor-evaluation", run / "swanlog"]
+        if any(run.glob("*.finished")) or any(p.is_dir() and any(p.iterdir()) for p in result_dirs):
+            raise ValueError(f"Older unversioned CAB artifacts in {run}; keep them and start in a fresh sibling run/code checkout")
+        with NamedTemporaryFile("w", dir=run, delete=False) as stream:
+            json.dump(expected, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+            staging = stream.name
+        os.replace(staging, marker)
 
 
 def position(run, code):
@@ -36,6 +71,13 @@ def last_failure(log):
 
 
 def main(command, run, code):
+    if command == "bind":
+        try:
+            bind_run(run, code)
+        except (OSError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        return 0
     state = run / "recovery.json"
     if command == "reset":
         state.unlink(missing_ok=True)

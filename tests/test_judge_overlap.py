@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.vllm.isolated_engine import await_judge_weights
-from src.vllm.rollout_cache import CURRENT, call_path, pinned_judge_release, training_batch
+from src.vllm.rollout_cache import CURRENT, call_path, completed_replay_source, pinned_judge_release, training_batch
 
 
 class JudgeOverlapTests(unittest.TestCase):
@@ -57,6 +57,9 @@ class JudgeOverlapTests(unittest.TestCase):
                 before = paths()
                 Path(judge.base).mkdir()
                 self.assertEqual(before, paths())
+                key, teacher_call, student_call = before
+                source = completed_replay_source(arm, 0, [f"{key}:0"], [[1, 2]])
+                self.assertEqual(source["calls"], {"teacher": [teacher_call.name], "student": [student_call.name]})
             def ballot(fingerprint):
                 token = CURRENT.set((root, {id(judge): "judge"}, Counter()))
                 try:

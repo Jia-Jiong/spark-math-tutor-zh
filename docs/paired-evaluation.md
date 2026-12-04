@@ -17,7 +17,7 @@ C 是带教学惩罚的在线 GRPO 教师，A 是官方教师，B 从官方教�
 
 ## 服务器
 
-在已激活的四卡 GRPO 训练环境、仓库根目录运行。沿用训练部署已经设定的 `CUDA_VISIBLE_DEVICES` 和 `TUTORRL_ROLLOUT_PYTHON`。默认数据根为 `/data/gaosunxiang/luobo_spark`。正式四卡评测在 GPU 0、2、3 各启动一份相同的 Spark 教师，在 GPU 1 运行学生。同一题的所有轮次按题目 ID 分配给同一份教师，生成种子仍由题目和轮次决定。三个教师继续处理 SocraticMATH、MRBench 和 MathTutorBench 的固定历史；主测试结束后释放学生卡。GLM 和 Ped-RM 各自使用第一张卡。可用 `SCREEN_OUT` 指定筛选导出目录，用 `EVAL_EXTERNAL` 指定固定历史 JSONL。默认外测路径是仓库同级的 `datasets/tutorrl_zh_mixed_v2/socraticmath.scored.jsonl`，代码校验已登记的 SHA-256。默认学生与 GLM 推理环境是数据盘的 `mixed-screen/venv/bin/python`。
+在已激活的四卡 GRPO 训练环境、仓库根目录运行。沿用训练部署已经设定的 `CUDA_VISIBLE_DEVICES` 和 `TUTORRL_ROLLOUT_PYTHON`。默认数据根为 `/data/gaosunxiang/luobo_spark`。正式四卡评测在 GPU 0、2、3 各启动一份相同的 Spark 教师，在 GPU 1 运行学生。同一题的所有轮次按题目 ID 分配给同一份教师，生成种子仍由题目和轮次决定。三个教师继续处理 SocraticMATH、MRBench 和 MathTutorBench 的固定历史；主测试结束后释放学生卡。回复全部封存后，GPU 0 上的 GLM 与 GPU 1 上的官方 Ped-RM 并行评分。两边都成功，队列才会标记本组完成。可用 `SCREEN_OUT` 指定筛选导出目录，用 `EVAL_EXTERNAL` 指定固定历史 JSONL。默认外测路径是仓库同级的 `datasets/tutorrl_zh_mixed_v2/socraticmath.scored.jsonl`，代码校验已登记的 SHA-256。默认学生与 GLM 推理环境是数据盘的 `mixed-screen/venv/bin/python`。
 
 ```bash
 bash scripts/run_formal_cba.sh launch
@@ -54,7 +54,7 @@ python3 -m tutor_eval grade deepseek ../datasets/spark-cab-bilingual-v2-evaluati
 python -m tutor_eval prepare-benchmarks --assets /data/gaosunxiang/luobo_spark/teacher-benchmarks
 ```
 
-**MathTutorBench 教学子任务。** 引导学生逐步解题和按教学指令回复各有普通版 1,150 个位置、hard 版 327 个位置，每组教师共生成 2,954 条英文回复。四项各报一个胜率。作者的 Ped-RM 读取相同题目、解析和对话历史，分别给 Spark 回复与数据集参考教师回复打分。Spark 分数严格更高才计胜，平分计入分母。项目使用官方英文提示与停止词，通过 Spark 的 user 消息输入，关闭思考模式。报告需标为“MathTutorBench 四项教学子任务”，其中普通与 hard 有重叠，2,954 是应答次数。[作者代码与任务说明](https://github.com/eth-lre/mathtutorbench) · [官方评分权重](https://huggingface.co/eth-nlped/Qwen2.5-1.5B-pedagogical-rewardmodel)
+**MathTutorBench 教学子任务。** 引导学生逐步解题和按教学指令回复各有普通版 1,150 个位置、hard 版 327 个位置，每组教师共生成 2,954 条英文回复。四项各报一个胜率。作者的 Ped-RM 读取相同题目、解析和对话历史，分别给 Spark 回复与数据集参考教师回复打分。Spark 分数严格更高才计胜，平分计入分母。项目使用官方英文提示与停止词，通过 Spark 的 user 消息输入，关闭思考模式。原生 Spark 解码时逐条检查新生成的文本，遇到官方停止词即可停止该条；交给评分器的回复仍截在第一个停止词之前。报告需标为“MathTutorBench 四项教学子任务”，其中普通与 hard 有重叠，2,954 是应答次数。[作者代码与任务说明](https://github.com/eth-lre/mathtutorbench) · [官方评分权重](https://huggingface.co/eth-nlped/Qwen2.5-1.5B-pedagogical-rewardmodel)
 
 **MRBench 四维盲评。** 191 段固定英文历史，每组各生成 191 条新回复。两位裁判分别判断错误识别、错误定位、提供指导、下一步是否可执行。每维判 `Yes`、`To some extent` 或 `No`，保留原始判词与证据，报告各标签数量、Yes 比例和两位裁判逐维一致率。每组每位裁判各 764 次判定。两套英文基准都使用了 MathDial、Bridge 来源的对话，结果按基准分别报告。对外标为“MRBench BEA 2025 test，项目双裁判教师评测”；共享任务的宏 F1 评价的是裁判预测人工标签的能力。三组固定历史、输出上限、裁判判据和模型相同。[MRBench 官方数据](https://github.com/kaushal0494/UnifyingAITutorEvaluation/tree/main/BEA_Shared_Task_2025_Datasets) · [作者四维评测定义](https://github.com/kaushal0494/AITutor-EvalKit/blob/main/src/autoeval/utils/prompt.py)
 

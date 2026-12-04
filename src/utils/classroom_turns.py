@@ -1,8 +1,29 @@
 """Classroom control tokens and the student's view of a chat."""
 import re
+import ast
+import json
 
 END = "<end_of_conversation>"
 _PRIVATE_THOUGHT = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
+
+
+def archived_field(value, expected_type, name):
+    """Read a parquet container, a JSON value, or a legacy Python literal saved by pandas."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            try:
+                value = ast.literal_eval(value)
+            except (SyntaxError, ValueError) as exc:
+                raise ValueError(f"Invalid archived {name}") from exc
+    if not isinstance(value, expected_type):
+        # Arrow list columns read through pandas may be NumPy arrays.
+        if expected_type is list and hasattr(value, "tolist"):
+            value = value.tolist()
+        if not isinstance(value, expected_type):
+            raise ValueError(f"Expected {expected_type.__name__} for archived {name}")
+    return value
 
 
 def teacher_closed(text: str) -> bool:

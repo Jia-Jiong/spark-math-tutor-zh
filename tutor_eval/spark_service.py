@@ -20,7 +20,7 @@ def app_for(path, tokenizer, name):
                 await asyncio.sleep(0.015)
                 for _ in range(min(queue.qsize(), 7)):
                     other, pending = queue.get_nowait()
-                    if all(other.get(k) == req.get(k) for k in ("temperature", "max_tokens", "n", "top_k", "top_p")):
+                    if all(other.get(k) == req.get(k) for k in ("temperature", "max_tokens", "n", "top_k", "top_p", "stop")):
                         batch.append((other, pending))
                     else:
                         queue.put_nowait((other, pending))

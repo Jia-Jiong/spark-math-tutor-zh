@@ -2,12 +2,16 @@
 # Run the bilingual C/A/offline-B queue on the fixed physical allocation 0,1,2,3.
 set -euo pipefail
 root=${SCREEN_ROOT:-/data/gaosunxiang/luobo_spark}
-run="$root/formal-cab-bilingual-v2"
 code=$(cd "$(dirname "$0")/.." && pwd -P)
-[[ "$code" == "$run/code" ]] || { echo "Install this checkout at $run/code for isolated CAB outputs" >&2; exit 2; }
+run=$(dirname "$code")
+run_name=$(basename "$run")
+[[ "$code" == "$root/$run_name/code" && "$run_name" =~ ^formal-cab-bilingual-v2(-[a-zA-Z0-9-]+)?$ ]] || {
+  echo "Install this checkout in a dedicated $root/formal-cab-bilingual-v2[-name]/code directory" >&2; exit 2;
+}
 export EVAL_OUT="$run/tutor-evaluation"
 mkdir -p "$run/logs"
-unit=spark-cab-bilingual-v2-four
+service_prefix=${run_name/formal-cab/spark-cab}
+unit=$service_prefix-four
 case ${1:-} in
   launch)
     [[ $# -eq 1 ]] || { echo 'The fixed four-GPU queue takes no deadline.' >&2; exit 2; }
@@ -18,6 +22,10 @@ case ${1:-} in
         echo "Original CAB still owns or is waiting for GPUs: $original" >&2; exit 1
       fi
     done
+    if [[ "$unit" != spark-cab-bilingual-v2-four ]] && systemctl --user is-active --quiet spark-cab-bilingual-v2-four.service; then
+      echo "The earlier bilingual queue is still running" >&2; exit 1
+    fi
+    python3 "$code/scripts/formal_recovery.py" bind "$run" "$code"
     "$code/scripts/run_formal_cba.sh" curves
     # A runtime drop-in also protects an existing transient invocation without stopping it.
     dropin="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user/$unit.service.d"
@@ -42,7 +50,7 @@ EOF
     esac
     python3 "$code/scripts/formal_recovery.py" reset "$run" "$code"
     env_args=(--setenv="SCREEN_ROOT=$root")
-    for key in SPARK_STUDENT_REPLICAS SPARK_TRAIN_JUDGE_PYTHON SPARK_TRAIN_JUDGE; do
+    for key in SPARK_STUDENT_REPLICAS SPARK_TRAIN_JUDGE_PYTHON SPARK_TRAIN_JUDGE SPARK_NATIVE_HOST_MIRROR; do
       if [[ -n ${!key:-} ]]; then env_args+=(--setenv="$key=${!key}"); fi
     done
     systemd-run --user --no-ask-password --collect --unit="$unit" "${env_args[@]}" \
@@ -55,7 +63,7 @@ EOF
     source "$HOME/miniconda3/etc/profile.d/conda.sh"
     conda activate luobo
     arm=${2:-spark_tutorrl}
-    unit="spark-cab-bilingual-v2-curve-$arm"
+    unit="$service_prefix-curve-$arm"
     if ! systemctl --user is-active --quiet "$unit.service"; then
       systemd-run --user --unit="$unit" --collect --setenv="SWANLAB_ROOT=${SWANLAB_ROOT:-$HOME}" --property=Restart=on-failure --property=RestartSec=60s \
         "$HOME/miniconda3/envs/luobo/bin/python" -u "$code/scripts/swanlab_curve.py" "$arm"
@@ -65,6 +73,14 @@ EOF
     exec >>"$run/logs/$phase.log" 2>&1
     exec 8>"$run/cba.lock"
     flock -n 8 || { echo "The formal queue is already owned by another process"; exit 1; }
+    # All audited sibling directories share the same four physical devices.
+    exec 6>"$root/formal-cab-bilingual-v2.gpu.lock"
+    flock -n 6 || { echo "Another bilingual queue is using the four GPUs"; exit 75; }
+    if [[ "$run_name" != formal-cab-bilingual-v2 && -f "$root/formal-cab-bilingual-v2/cba.lock" ]]; then
+      exec 5<"$root/formal-cab-bilingual-v2/cba.lock"
+      flock -n 5 || { echo "The earlier bilingual queue is using the GPUs"; exit 75; }
+    fi
+    python3 "$code/scripts/formal_recovery.py" bind "$run" "$code" || exit 75
     # The original formal service and its offline B already respect this lock.
     if [[ -f "$root/formal-cba/cba.lock" ]]; then
       exec 7<"$root/formal-cba/cba.lock"

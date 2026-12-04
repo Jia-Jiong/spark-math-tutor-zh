@@ -6,6 +6,9 @@ case "$arm" in base|spark_grpo_zero|spark_tutorrl) ;; *) exit 2;; esac
 : "${CUDA_VISIBLE_DEVICES:?Set the GPU IDs allocated to this job}"
 : "${TUTORRL_ROLLOUT_PYTHON:?Set the Spark vLLM environment Python}"
 root=${SCREEN_ROOT:-/data/gaosunxiang/luobo_spark}
+if [[ ${SPARK_FORMAL_RESUME:-} == 1 ]]; then
+    python3 scripts/formal_recovery.py bind "$(dirname "$(pwd -P)")" "$(pwd -P)"
+fi
 assets=${TEACHER_BENCH_ASSETS:-$root/teacher-benchmarks}
 out=${EVAL_OUT:-$root/formal-cab-bilingual-v2/tutor-evaluation}
 screen=${SCREEN_OUT:-$root/mixed-screen/full}
@@ -54,8 +57,16 @@ if [[ "$arm" != base ]]; then
 fi
 "$python" -m tutor_eval prepare-benchmarks --assets "$assets"
 "$python" -m tutor_eval collect "$arm" --screen-dir "$screen" --external "$external" --out "$out" --teacher-benchmarks "$assets"
-"$python" -m tutor_eval score-mathtutorbench "$out/export/$arm/mathtutorbench.jsonl.gz" --assets "$assets" --out "$out"
-"$python" -m tutor_eval grade glm "$out/export/$arm/socraticmath.jsonl.gz" "$out/export/$arm/mrbench.jsonl.gz" --out "$out"
+# Collection has released all teacher/student workers. Both scorers read sealed exports.
+IFS=, read -ra score_devices <<< "$CUDA_VISIBLE_DEVICES"
+CUDA_VISIBLE_DEVICES="${score_devices[1]}" "$python" -m tutor_eval score-mathtutorbench \
+    "$out/export/$arm/mathtutorbench.jsonl.gz" --assets "$assets" --out "$out" &
+ped_pid=$!
+trap 'kill "$ped_pid" 2>/dev/null || true' EXIT
+CUDA_VISIBLE_DEVICES="${score_devices[0]}" "$python" -m tutor_eval grade glm \
+    "$out/export/$arm/socraticmath.jsonl.gz" "$out/export/$arm/mrbench.jsonl.gz" --out "$out"
+wait "$ped_pid"
+trap - EXIT
 
 if [[ "$arm" == spark_grpo_zero ]]; then
     "$python" - "$out/export/$arm/training-method.json" <<'PYMETA'

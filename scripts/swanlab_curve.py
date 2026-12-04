@@ -9,10 +9,6 @@ import re
 from pathlib import Path
 import time
 
-from swanlab import sdk
-import swanlab
-
-
 def records(checkpoint_dir, after):
     history = {}
     for path in sorted((checkpoint_dir / "curve").glob("*.json")):
@@ -44,6 +40,9 @@ class ClassroomLog:
         self.selected = False
         self.role = None
         self.replica_counts = {}
+        self.batch_start = None
+        self.used_cache = False
+        self.updates = set()
 
     def read(self):
         if not self.path.exists():
@@ -59,6 +58,7 @@ class ClassroomLog:
                 if start:
                     self.selected = start[1] == self.arm
                     self.role = None
+                    self.batch_start = None
                     if self.selected:
                         self.active_from = datetime.fromisoformat(text.split()[0]).timestamp()
                         if self.first_start is None:
@@ -67,17 +67,36 @@ class ClassroomLog:
                     self.selected = False
                 if not self.selected:
                     continue
+                if self.arm == "spark_tutorrl" and "| rank:0 |" in text and "| Generating completions for " in text:
+                    now = datetime.strptime(text[:23], "%Y-%m-%d %H:%M:%S,%f")
+                    if self.batch_start is not None and not self.used_cache and len(self.updates) == 2:
+                        yield "batch", {"classroom/fresh_batch_seconds": (now - self.batch_start).total_seconds()}
+                    self.batch_start = now
+                    self.used_cache = False
+                    self.updates.clear()
+                if "Replayed classroom call " in text:
+                    self.used_cache = True
+                if update := re.search(r"Spark optimizer step=(\d+) engine_step=\d+ rank=0 overflow=False", text):
+                    self.updates.add(int(update[1]))
                 turn = re.search(r"Executing turn (\d+): (Teacher|Student)", text)
                 if turn:
                     self.role = turn[2].lower()
                     self.replica_counts.clear()
+                elif "[src.classroom]" in text:
+                    if "==========Sampling solutions==========" in text:
+                        self.role = "post_answers"
+                    elif "==========Running judges==========" in text:
+                        self.role = "judge"
+                    elif "==========Computing Rewards==========" in text:
+                        self.role = None
                 replica = re.search(r"Spark teacher GPUs ([0-9,]+) trajectories=(\d+) generated_tokens=(\d+)", text)
                 if replica and self.role == "teacher":
                     self.replica_counts[replica[1]] = (int(replica[2]), int(replica[3]))
                 duration = re.search(r"\[src.classroom\].*Took ([0-9.]+) seconds", text)
                 if duration and self.role:
                     seconds = float(duration[1])
-                    metrics = {f"classroom/{self.role}_turn_seconds": seconds}
+                    suffix = "turn_seconds" if self.role in ("teacher", "student") else "seconds"
+                    metrics = {f"classroom/{self.role}_{suffix}": seconds}
                     # Use the full wall clock, including wake and transfer, for the two concurrent workers.
                     if self.role == "teacher" and set(self.replica_counts) == {"0,1", "2,3"} and seconds > 0:
                         trajectories = sum(count for count, _ in self.replica_counts.values())
@@ -121,6 +140,9 @@ def latest_gpus(log):
 
 
 def main():
+    from swanlab import sdk
+    import swanlab
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arm", choices=["spark_tutorrl", "spark_grpo_zero"])
     args = parser.parse_args()
@@ -157,7 +179,7 @@ def main():
     last = 0
     logs = [ClassroomLog(code.parent / "logs" / name, args.arm) for name in ("night.log", "day.log", "four.log")]
     last_gpu_time = 0
-    turns = {"teacher": 0, "student": 0}
+    turns = dict.fromkeys(("teacher", "student", "post_answers", "judge", "batch"), 0)
     while True:
         for log in logs:
             for role, metrics in log.read():

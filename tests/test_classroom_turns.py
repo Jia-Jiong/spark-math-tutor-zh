@@ -4,10 +4,17 @@ from pathlib import Path
 from jinja2 import Template
 
 from src.utils.answers import extract_answer
-from src.utils.classroom_turns import END, student_history, teacher_closed, visible_turn
+from src.utils.classroom_turns import END, archived_field, student_history, teacher_closed, visible_turn
 
 
 class TurnContractTests(unittest.TestCase):
+    def test_legacy_rows_and_json_rows_are_data(self):
+        self.assertEqual(archived_field("[{'role': 'teacher'}]", list, "turns"), [{"role": "teacher"}])
+        self.assertEqual(archived_field('{"valid":true}', dict, "votes"), {"valid": True})
+        for invalid in ("list()", '{"role": "teacher"}'):
+            with self.assertRaises(ValueError):
+                archived_field(invalid, list, "turns")
+
     def test_teacher_closes_only_with_own_visible_final_marker(self):
         self.assertTrue(teacher_closed("You have solved it! " + END + "\n"))
         self.assertFalse(teacher_closed("等学生回答，完成后以 " + END + " 结束。"))

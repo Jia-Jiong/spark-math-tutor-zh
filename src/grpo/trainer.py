@@ -85,6 +85,7 @@ from src.utils.shared_memory import create_shared_state_dict, get_shareable_vers
 from src.utils.utils import init_logger, _ForwardRedirection
 from src.grpo.config import ClassroomGRPOConfig
 from src.grpo.spark_logps import spark_token_logps
+from src.grpo.surrogate import grpo_token_terms, right_padded_attention
 from src.grpo.attention_memory import enable_bounded_spark_training
 
 logger = init_logger()
@@ -192,7 +193,8 @@ class RepeatSampler(Sampler):
                         yield index
 
     def __len__(self) -> int:
-        return self.num_samples * self.mini_repeat_count * self.repeat_count
+        retained = self.num_samples - self.num_samples % self.batch_size
+        return retained * self.mini_repeat_count * self.repeat_count
 
 
 class RepeatRandomSampler(RepeatSampler):
@@ -357,7 +359,6 @@ class ClassroomGRPOTrainer(Trainer):
         self.epsilon_high = (
             args.epsilon_high if args.epsilon_high is not None else args.epsilon
         )
-        self.epsilon = args.epsilon
         self.use_liger_loss = args.use_liger_loss
         self._forward_redirection = _ForwardRedirection()
 
@@ -377,7 +378,8 @@ class ClassroomGRPOTrainer(Trainer):
         model.warnings_issued["estimate_tokens"] = True
 
         # Initialize the metrics
-        self._metrics = {"train": defaultdict(list)}
+        self._metrics = {"train": defaultdict(list), "eval": defaultdict(list)}
+        self._pending_policy_metrics = []
 
         self.liger_grpo_loss = LigerFusedLinearGRPOLoss(
             beta=self.beta,
@@ -669,7 +671,7 @@ class ClassroomGRPOTrainer(Trainer):
     # Get the per-token log probabilities for the completions for the model and the reference model
     @profiling_decorator
     def _get_per_token_logps(
-        self, model, input_ids, attention_mask, logits_to_keep, batch_size=None
+        self, model, input_ids, attention_mask, logits_to_keep, batch_size=None, target_mask=None
     ) -> torch.Tensor:
         batch_size = batch_size or input_ids.size(
             0
@@ -691,6 +693,7 @@ class ClassroomGRPOTrainer(Trainer):
             attention_mask_batch = attention_mask[i : i + batch_size]
 
             if chunk_spark_head:
+                targets = None if target_mask is None else target_mask[i : i + batch_size]
                 keep = logits_to_keep
                 if trim_right:
                     # Mask holes can occur inside a transcript. Only remove columns
@@ -700,9 +703,11 @@ class ClassroomGRPOTrainer(Trainer):
                     keep = width - 1
                     input_ids_batch = input_ids_batch[:, :width]
                     attention_mask_batch = attention_mask_batch[:, :width]
+                    if targets is not None:
+                        targets = targets[:, :keep]
                 logps = self._forward_redirection(
                     model, unwrapped, partial(spark_token_logps, unwrapped, self.temperature),
-                    input_ids_batch, attention_mask_batch, keep,
+                    input_ids_batch, attention_mask_batch, keep, targets,
                 )
                 if trim_right:
                     # Score all masked targets consistently as zero, even when reference
@@ -819,6 +824,12 @@ class ClassroomGRPOTrainer(Trainer):
         inputs = gather_object(inputs)
         # sort inputs by prompt
         inputs = sorted(inputs, key=lambda x: str(x))
+        if len(inputs) != self.global_batch_size:
+            raise ValueError(f"Expected {self.global_batch_size} GRPO trajectories, got {len(inputs)}")
+        for start in range(0, len(inputs), self.num_generations):
+            group = inputs[start:start + self.num_generations]
+            if any(item != group[0] for item in group[1:]):
+                raise ValueError("A GRPO reward group contains different training examples")
         prompts = [x["prompt"] for x in inputs]
         answers = [x["answer"] for x in inputs]
         prompts_text = [
@@ -934,6 +945,12 @@ class ClassroomGRPOTrainer(Trainer):
                     num_samples_per_problem=self.num_generations,
                     tokenizer=self.tokenizer,
                 )
+                if os.getenv("SPARK_FORMAL_RESUME") and os.path.basename(os.path.normpath(self.args.output_dir)) == "spark_tutorrl":
+                    from src.vllm.rollout_cache import completed_replay_source
+                    self._c_replay_source = completed_replay_source(
+                        self.args.output_dir, self.state.global_step, [output.request_id for output in all_outputs],
+                        [output.outputs[0].token_ids for output in all_outputs],
+                    )
             logger.info(f"Generated completions for {len(all_outputs)} prompts")
 
             if self.use_experimental_shared_memory:
@@ -974,6 +991,8 @@ class ClassroomGRPOTrainer(Trainer):
         self.accelerator.wait_for_everyone()
         all_outputs_ = gather_object(all_outputs)
         all_outputs = all_outputs_
+        if len(all_outputs) != len(inputs):
+            raise ValueError(f"Expected {len(inputs)} classroom trajectories, received {len(all_outputs)}")
 
         all_inputs = inputs
         all_prompts = prompts
@@ -994,14 +1013,15 @@ class ClassroomGRPOTrainer(Trainer):
         inputs = inputs[start_slice : start_slice + step_size]
         completion_ids = all_completion_ids[start_slice : start_slice + step_size]
 
+        lengths = torch.tensor([len(ids) for ids in completion_ids], device=device)
         completion_ids = [torch.tensor(ids, device=device) for ids in completion_ids]
         completion_ids = pad(
-            completion_ids, padding_value=self.processing_class.pad_token_id
+            completion_ids, padding_value=self.processing_class.pad_token_id, padding_side="right"
         )
         prompt_completion_ids = completion_ids
 
-        # TODO: Technically problematic if pad_token_id is equal to eos_token_id.
-        completion_mask = (completion_ids != self.processing_class.pad_token_id).int()
+        completion_mask = right_padded_attention(lengths, completion_ids.size(1))
+        teacher = self._compute_assistant_mask(completion_ids)[:, 1:].bool() & completion_mask[:, 1:].bool()
         attention_mask = completion_mask
         logits_to_keep = completion_ids.size(1) - 1
 
@@ -1020,7 +1040,7 @@ class ClassroomGRPOTrainer(Trainer):
                     prompt_completion_ids,
                     attention_mask,
                     logits_to_keep,
-                    batch_size,
+                    batch_size, target_mask=teacher,
                 )
             else:
                 old_per_token_logps = None
@@ -1035,7 +1055,7 @@ class ClassroomGRPOTrainer(Trainer):
                     prompt_completion_ids,
                     attention_mask,
                     logits_to_keep,
-                    batch_size,
+                    batch_size, target_mask=teacher,
                 )
             else:
                 with self.accelerator.unwrap_model(self.model).disable_adapter():
@@ -1044,19 +1064,20 @@ class ClassroomGRPOTrainer(Trainer):
                         prompt_completion_ids,
                         attention_mask,
                         logits_to_keep,
-                        batch_size,
+                        batch_size, target_mask=teacher,
                     )
 
         if log_batch:
             logger.info("Reference log probabilities ready; assembling rewards for the policy update")
-        # Decode the generated completions
-        all_completions_text = self.processing_class.batch_decode(
-            all_completion_ids, skip_special_tokens=False
-        )
-        completions_text = self.processing_class.batch_decode(
-            completion_ids, skip_special_tokens=False
-        )
-        completions = completions_text
+        log_completions = self.state.global_step % self.args.logging_steps == 0 and "wandb" in self.args.report_to
+        if self.num_nodes > 1 and not offline:
+            all_completions_text = self.processing_class.batch_decode(all_completion_ids, skip_special_tokens=False)
+            completions = all_completions_text[start_slice : start_slice + step_size]
+        elif not offline or log_completions:
+            # Decode unpadded host-side IDs only on the rank that consumes them.
+            completions = self.processing_class.batch_decode(
+                all_completion_ids[start_slice : start_slice + step_size], skip_special_tokens=False,
+            )
 
         rewards_per_func = torch.zeros(
             len(prompts), len(self.reward_funcs), device=device
@@ -1172,16 +1193,13 @@ class ClassroomGRPOTrainer(Trainer):
         self._metrics[mode]["reward"].append(rewards.mean().item())
         self._metrics[mode]["reward_std"].append(std_grouped_rewards.mean().item())
 
-        if (
-            self.state.global_step % self.args.logging_steps == 0
-            and "wandb" in self.args.report_to
-        ):
+        if log_completions:
             import pandas as pd
 
             # For logging
             table = {
                 "prompt": gather_object(prompts_text),
-                "completion": gather_object(completions_text),
+                "completion": gather_object(completions),
                 "answer": gather_object([x["answer"] for x in inputs]),
                 "reward": rewards.tolist(),
             }
@@ -1196,6 +1214,7 @@ class ClassroomGRPOTrainer(Trainer):
             "prompt_mask": prompt_mask,
             "completion_ids": completion_ids,
             "completion_mask": completion_mask,
+            "teacher_loss_mask": teacher,
             "advantages": advantages,
             "old_per_token_logps": old_per_token_logps,
             "ref_per_token_logps": ref_per_token_logps,
@@ -1207,15 +1226,10 @@ class ClassroomGRPOTrainer(Trainer):
             group_size = self.loss_normalization_group_size
             if completion_ids.size(0) != self.args.gradient_accumulation_steps or completion_ids.size(0) % group_size:
                 raise ValueError("Incomplete rank-local GRPO trajectory group")
-            targets = completion_mask[:, 1:].bool()
-            teacher = self._compute_assistant_mask(completion_ids)[:, 1:].bool() & targets
             group_teacher = teacher.reshape(-1, group_size, teacher.size(1)).sum(dim=(1, 2))
-            group_targets = targets.reshape(-1, group_size, targets.size(1)).sum(dim=(1, 2))
             if (group_teacher == 0).any():
                 raise ValueError("GRPO loss normalization group contains no teacher tokens")
-            batch["teacher_loss_mask"] = teacher
             batch["group_teacher_tokens"] = group_teacher.repeat_interleave(group_size)
-            batch["group_completion_tokens"] = group_targets.repeat_interleave(group_size)
         return batch
 
     def compute_old_loss(
@@ -1228,78 +1242,41 @@ class ClassroomGRPOTrainer(Trainer):
             inputs["completion_ids"],
             inputs["completion_mask"],
         )
-        # input_ids = torch.cat([prompt_ids, completion_ids], dim=1)
-        input_ids = completion_ids  # New: we only need the completions
-        # attention_mask = torch.cat([prompt_mask, completion_mask], dim=1)
-        # attention_mask = completion_mask # New: we only need the completions
-        attention_mask = (completion_ids != self.processing_class.pad_token_id).int()
-        # we remove one token from completion_mask at the start.
-        completion_mask = completion_mask[:, 1:]
-        logits_to_keep = (
-            completion_ids.size(1) - 1
-        )  # we only need to compute the logits for the completion tokens
-
+        teacher = inputs["teacher_loss_mask"]
         per_token_logps = self._get_per_token_logps(
-            model, input_ids, attention_mask, logits_to_keep
+            model, completion_ids, completion_mask, completion_ids.size(1) - 1,
+            target_mask=teacher,
         )
-
-        # Compute the KL divergence between the model and the reference model
-        if self.beta != 0.0:
-            ref_per_token_logps = inputs["ref_per_token_logps"]
-            per_token_kl = (
-                torch.exp(ref_per_token_logps - per_token_logps)
-                - (ref_per_token_logps - per_token_logps)
-                - 1
-            )
-
-        # Compute the loss
-        advantages = inputs["advantages"]
-        # When using num_iterations == 1, old_per_token_logps == per_token_logps, so we can skip it's computation (see
-        # _generate_and_score_completions) and use per_token_logps.detach() instead.
-        old_per_token_logps = (
-            inputs["old_per_token_logps"]
-            if self.num_iterations > 1
-            else per_token_logps.detach()
+        old_logps = inputs["old_per_token_logps"] if self.num_iterations > 1 else per_token_logps.detach()
+        token_loss, token_kl, clipped = grpo_token_terms(
+            per_token_logps, old_logps, inputs["ref_per_token_logps"],
+            inputs["advantages"], self.epsilon_low, self.epsilon_high, self.beta,
         )
-        coef_1 = torch.exp(per_token_logps - old_per_token_logps)
-        coef_2 = torch.clamp(coef_1, 1 - self.epsilon, 1 + self.epsilon)
-        per_token_loss1 = coef_1 * advantages.unsqueeze(1)
-        per_token_loss2 = coef_2 * advantages.unsqueeze(1)
-        per_token_loss = -torch.min(per_token_loss1, per_token_loss2)
-        if self.beta != 0.0:
-            per_token_loss = per_token_loss + self.beta * per_token_kl
-
-        # We mask with assistant loss too.
-        if self.loss_normalization_group_size is not None:
-            # Trainer averages over twice as many physical microbatches when going
-            # from two rows to one. Their mean must recover the old token-weighted pair loss.
-            group_size = self.loss_normalization_group_size
-            numerator = (per_token_loss * inputs["teacher_loss_mask"]).sum()
-            loss = numerator / inputs["group_teacher_tokens"][0] * group_size
-        else:
-            teacher = self._compute_assistant_mask(completion_ids).int()[:, 1:] * completion_mask
-            loss = (per_token_loss * teacher).sum() / teacher.sum()
-
-        # Log the metrics
-        mode = "eval" if self.control.should_evaluate else "train"
-
-        if self.beta != 0.0:
-            mean_kl = (
-                (per_token_kl * completion_mask).sum(dim=1) / completion_mask.sum(dim=1)
-            ).mean()
-            self._metrics[mode]["kl"].append(
-                self.accelerator.gather_for_metrics(mean_kl).mean().item()
-            )
-
-        is_clipped = (per_token_loss1 < per_token_loss2).float()
-        clipped = (is_clipped * completion_mask).sum()
         if self.loss_normalization_group_size is None:
-            clip_ratio = clipped / completion_mask.sum()
+            scale = 1.0 / teacher.sum()
         else:
-            clip_ratio = clipped / inputs["group_completion_tokens"][0] * self.loss_normalization_group_size
-        self._metrics[mode]["clip_ratio"].append(
-            self.accelerator.gather_for_metrics(clip_ratio).mean().item()
-        )
+            # Trainer later averages physical microbatches. Preserve the original
+            # token-weighted mean over each group of consecutive trajectories.
+            scale = self.loss_normalization_group_size / inputs["group_teacher_tokens"][0]
+        loss = (token_loss * teacher).sum() * scale
+
+        mode = "eval" if self.control.should_evaluate else "train"
+        keys = ["clip_ratio"]
+        values = [(clipped & teacher).sum() * scale]
+        if token_kl is not None:
+            keys.append("kl")
+            values.append((token_kl.detach() * teacher).sum() * scale)
+        local_metrics = torch.stack(values)
+        # Each formal optimizer step always consumes a full accumulation window.
+        # Reduce its diagnostics once; no per-microbatch CPU/GPU synchronization.
+        self._pending_policy_metrics.append(local_metrics)
+        window = self.args.gradient_accumulation_steps if self.loss_normalization_group_size is not None else 1
+        if len(self._pending_policy_metrics) == window:
+            rank_mean = torch.stack(self._pending_policy_metrics).mean(0, keepdim=True)
+            means = self.accelerator.gather(rank_mean).mean(0).tolist()
+            for key, value in zip(keys, means):
+                self._metrics[mode][key].append(value)
+            self._pending_policy_metrics.clear()
         torch.cuda.empty_cache()
         return loss
 
@@ -1322,12 +1299,8 @@ class ClassroomGRPOTrainer(Trainer):
         )
         input_ids = completion_ids
 
-        attention_mask = (completion_ids != self.processing_class.pad_token_id).int()
-        completion_mask = completion_mask
+        attention_mask = completion_mask
         logits_to_keep = completion_ids.size(1) - 1
-
-        # We mask with assistant loss too.
-        assistant_mask = self._compute_assistant_mask(completion_ids).int()
 
         # get the last hidden state of the model
         last_hidden_state = self._get_last_hidden_state(
@@ -1346,7 +1319,7 @@ class ClassroomGRPOTrainer(Trainer):
                 last_hidden_state,
                 unwrapped_model.lm_head.weight,
                 completion_ids[:, 1:],
-                (completion_mask * assistant_mask)[:, 1:],
+                inputs["teacher_loss_mask"].int(),
                 inputs["advantages"],
                 inputs["ref_per_token_logps"],
                 inputs["old_per_token_logps"],
@@ -1382,5 +1355,8 @@ class ClassroomGRPOTrainer(Trainer):
             from pathlib import Path
             from tutor_eval.io import save
             step = int(self.state.global_step)
-            save(Path(self.args.output_dir) / "curve" / f"{step:06d}.json", dict(logs, step=step))
+            row = dict(logs, step=step)
+            if hasattr(self, "_c_replay_source"):
+                row["c_classroom"] = self._c_replay_source
+            save(Path(self.args.output_dir) / "curve" / f"{step:06d}.json", row)
         self._metrics[mode].clear()

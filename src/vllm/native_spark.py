@@ -3,9 +3,70 @@ import gc
 import os
 import sys
 import time
+from pathlib import Path
 
 import torch
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, StopStringCriteria
+
+
+class GeneratedTextStop:
+    """Match released benchmark stops in each generated reply, excluding the padded prompt."""
+
+    def __init__(self, criterion, prompt_width):
+        self.criterion = criterion
+        self.prompt_width = prompt_width
+
+    def __call__(self, input_ids, scores, **kwargs):
+        return self.criterion(input_ids[:, self.prompt_width:], scores)
+
+
+def _available_host_bytes():
+    # Slurm and systemd may impose a smaller cgroup limit than the host total.
+    try:
+        available = next(int(row.split()[1]) * 1024 for row in Path("/proc/meminfo").read_text().splitlines()
+                         if row.startswith("MemAvailable:"))
+        groups = [row.split(":", 2) for row in Path("/proc/self/cgroup").read_text().splitlines()]
+        root = Path("/sys/fs/cgroup")
+        legacy = next((group for _, controllers, group in groups if "memory" in controllers.split(",")), None)
+        if legacy is not None:
+            group, root = legacy, root / "memory"
+            cap_file, usage_file = "memory.limit_in_bytes", "memory.usage_in_bytes"
+        else:
+            group = next(group for index, controllers, group in groups if index == "0" and not controllers)
+            cap_file, usage_file = "memory.max", "memory.current"
+        if ".." in Path(group).parts or not root.is_dir():
+            return 0
+        group_path = root / group.lstrip("/")
+        if not group_path.is_dir():
+            return 0
+        for path in (group_path, *group_path.parents):
+            if path == root.parent:
+                break
+            limit = path / cap_file
+            if limit.is_file():
+                cap = limit.read_text().strip()
+                if cap != "max":
+                    available = min(available, int(cap) - int((path / usage_file).read_text()))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return 0
+    return available
+
+
+def _park_frozen_weights(module, mirror):
+    if mirror is None:
+        module.cpu()
+        return {name: param.detach() for name, param in module.named_parameters()}
+
+    # Use Module's own device-move semantics, including Parameters and any dynamic
+    # buffers. Only the immutable Parameters can be restored from the host copy.
+    weights = {id(param): mirror[name] for name, param in module.named_parameters()}
+
+    def to_host(tensor):
+        saved = weights.get(id(tensor))
+        return tensor.cpu() if saved is None else saved
+
+    module._apply(to_host)
+    return mirror
 
 
 class NativeSpark:
@@ -32,6 +93,15 @@ class NativeSpark:
                 from spark_prefill import enable_bounded_prefill
             enable_bounded_prefill(self.model)
         self.tied_head = self.model.get_input_embeddings().weight is self.model.lm_head.weight
+        self.host_weights = None
+        if self.sharded and os.getenv("SPARK_NATIVE_HOST_MIRROR", "1") == "1":
+            size = sum(p.numel() * p.element_size() for p in self.model.parameters())
+            replicas = int(os.getenv("SPARK_NATIVE_REPLICAS", "1"))
+            # Leave room for both the replicas and other workers sharing this host.
+            if _available_host_bytes() >= 2 * size * replicas:
+                self.host_weights = {}
+            print(f"Spark frozen host weights: mirror={self.host_weights is not None} "
+                  f"bytes_per_replica={size}", file=sys.stderr, flush=True)
         self.model.config.use_cache = True
         self.model.generation_config.use_cache = True
 
@@ -48,14 +118,23 @@ class NativeSpark:
         if not self.sharded:
             self.model.to("cpu" if to_cpu else "cuda:0")
             return
+        started = time.monotonic()
+        reuse = to_cpu and bool(self.host_weights)
         # These are resident CUDA modules, with Accelerate input-device hooks. Park the
         # individual modules and restore their original devices before the next forward.
         for name, gpu in self.placement.items():
             if name == "lm_head" and self.tied_head:
                 continue
-            self.model.get_submodule(name).to("cpu" if to_cpu else f"cuda:{gpu}")
+            module = self.model.get_submodule(name)
+            if to_cpu and self.host_weights is not None:
+                self.host_weights[name] = _park_frozen_weights(module, self.host_weights.get(name))
+            else:
+                module.to("cpu" if to_cpu else f"cuda:{gpu}")
             if name == "model.embedding" and self.tied_head:
                 self.model.lm_head.weight = self.model.get_input_embeddings().weight
+        print(f"Spark teacher GPUs {os.getenv('CUDA_VISIBLE_DEVICES')} "
+              f"weight_move={'park' if to_cpu else 'wake'} reused_host={reuse} "
+              f"seconds={time.monotonic() - started:.3f}", file=sys.stderr, flush=True)
 
     def sleep(self):
         if not self.sleeping:
@@ -63,9 +142,11 @@ class NativeSpark:
             torch.cuda.empty_cache()
             self.sleeping = True
 
-    def decode_batch(self, encoded, options):
+    def decode_batch(self, encoded, options, stop_criterion=None):
         tok = self.tokenizer
         inputs = tok.pad({"input_ids": encoded}, padding=True, return_tensors="pt").to("cuda:0")
+        if stop_criterion is not None:
+            options = dict(options, stopping_criteria=[GeneratedTextStop(stop_criterion, inputs.input_ids.shape[1])])
         output = self.model.generate(**inputs, **options)
         return output[:, inputs.input_ids.shape[1]:].tolist()
 
@@ -84,6 +165,14 @@ class NativeSpark:
             options.update(temperature=params["temperature"], top_p=params.get("top_p", 1.0),
                            top_k=max(0, params.get("top_k", 0)))
         n = params.get("n", 1)
+        stops = params.get("stop") or ()
+        stops = (stops,) if isinstance(stops, str) else tuple(s for s in stops if s)
+        criterion = None
+        if stops:
+            if stops != getattr(self, "_stop_strings", None):
+                self._stop_criterion = StopStringCriteria(tok, stops)
+                self._stop_strings = stops
+            criterion = self._stop_criterion
         prompts = [tok.apply_chat_template(m, tokenize=False, add_generation_prompt=True, enable_thinking=False)
                    for m in messages]
         encoded = tok(prompts, add_special_tokens=False, return_attention_mask=False)["input_ids"]
@@ -99,7 +188,7 @@ class NativeSpark:
         while start < len(order):
             group = order[start:start+size]
             try:
-                ids = self.decode_batch([encoded[i // n] for i in group], options)
+                ids = self.decode_batch([encoded[i // n] for i in group], options, criterion)
             except torch.OutOfMemoryError:
                 if len(group) == 1:
                     raise

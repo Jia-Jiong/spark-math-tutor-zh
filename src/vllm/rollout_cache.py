@@ -7,12 +7,15 @@ import gzip
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from src.utils.classroom_language import prompt_path
 
 CURRENT = ContextVar("formal_classroom_batch", default=None)
+REPLAY_CALLS = ContextVar("formal_student_teacher_calls", default=None)
+REPLAY_ROLES = ("teacher", "student")
 
 
 def digest(value):
@@ -145,9 +148,15 @@ def training_batch(classroom, problems, answers, meta, languages=None):
             os.fsync(staging.fileno())
         os.replace(staging.name, manifest)
     token = CURRENT.set((folder, {id(engine): role for role, engine in engines.items()}, Counter()))
+    calls = {role: [] for role in REPLAY_ROLES} if arm.name == "spark_tutorrl" else None
+    calls_token = REPLAY_CALLS.set(calls)
     try:
         yield folder.name
+        if calls is not None:
+            from tutor_eval.io import save
+            save(folder / "replay-calls.json", calls)
     finally:
+        REPLAY_CALLS.reset(calls_token)
         CURRENT.reset(token)
 
 
@@ -162,7 +171,64 @@ def call_path(engine, messages, params, *, verified_judge=None):
     if verified_judge is not None:
         identity.append(verified_judge)
     key = digest(identity)
-    return folder / f"{role}-{counters[role]:03d}-{key}.json.gz"
+    filename = f"{role}-{counters[role]:03d}-{key}.json.gz"
+    calls = REPLAY_CALLS.get()
+    if calls is not None and role in calls:
+        calls[role].append(filename)
+    return folder / filename
+
+
+def completed_replay_source(arm, step, trajectory_ids, token_sequences):
+    """Bind the optimizer update to the actual batch returned by the classroom server."""
+    key = trajectory_ids[0].partition(":")[0] if trajectory_ids else ""
+    if not re.fullmatch(r"[0-9a-f]{64}", key) or trajectory_ids != [f"{key}:{i}" for i in range(len(trajectory_ids))]:
+        raise ValueError("Incomplete or unordered C trajectory identities")
+    if len(token_sequences) != len(trajectory_ids):
+        raise ValueError("C token batch and trajectory counts differ")
+    folder = Path(arm) / "rollout-cache" / f"checkpoint-{step}" / key
+    calls = json.loads((folder / "replay-calls.json").read_text())
+    return {"batch": key, "calls": calls, "calls_sha256": digest(calls), "tokens_sha256": digest(token_sequences)}
+
+
+def archived_replay_calls(archive, step, expected):
+    policy = f"checkpoint-{step}"
+    root = Path(archive) / "rollout-cache" / policy
+    update = Path(archive) / "curve" / f"{step + 1:06d}.json"
+    if not update.is_file():
+        raise ValueError(f"C has no completed optimizer update for {policy}")
+    record = json.loads(update.read_text()).get("c_classroom")
+    if record is not None:
+        key = record["batch"]
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise ValueError("Invalid recorded C batch ID")
+        paths = [root / key / "identity.json"]
+    else:
+        # Earlier bilingual C runs did not record a batch ID in the training curve.
+        paths = root.glob("*/identity.json")
+    matches = []
+    for path in paths:
+        row = json.loads(path.read_text())
+        if row.get("key") == path.parent.name and all(row.get(k) == v for k, v in expected.items()):
+            matches.append(path.parent)
+    if len(matches) != 1:
+        raise ValueError(f"Expected one completed C batch matching B step {step}, found {matches}")
+    folder = matches[0]
+    if record is None:
+        calls = {role: sorted(p.name for p in folder.glob(f"{role}-*.json.gz")) for role in REPLAY_ROLES}
+    else:
+        calls = record["calls"]
+        if digest(calls) != record["calls_sha256"]:
+            raise ValueError("C replay call list failed checksum")
+    if set(calls) != set(REPLAY_ROLES):
+        raise ValueError("Incomplete C teacher/student call list")
+    for role, names in calls.items():
+        if not isinstance(names, list) or not names or any(
+            not re.fullmatch(rf"{role}-{i:03d}-[0-9a-f]{{64}}\.json\.gz", name)
+            for i, name in enumerate(names, start=1)
+        ):
+            raise ValueError(f"Incomplete or ambiguous C {role} calls at {folder}")
+    files = {role: iter([folder / name for name in names]) for role, names in calls.items()}
+    return folder, files, record["tokens_sha256"] if record is not None else None
 
 
 def read(path, count, n):

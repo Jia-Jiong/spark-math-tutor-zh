@@ -31,7 +31,7 @@ from src.vllm.data_parallel_vllm import ParallelvLLMInference, InferenceTask
 from src.utils.utils import check_equal, extract_answer
 from src.utils.judge_votes import rejects, parse_ballot
 from src.utils.classroom_language import prompt_path
-from src.utils.classroom_turns import student_history, teacher_closed, visible_turn
+from src.utils.classroom_turns import archived_field, student_history, teacher_closed, visible_turn
 from src.inference_providers.open_router_inference import OpenRouterInference
 from src.inference_providers.gemini_api_inference import GeminiInference
 import logging
@@ -194,14 +194,7 @@ class Conversation:
             lang=row.get("lang"),
         )
 
-        # Restore conversation list. If stored as string, assume JSON and load.
-        conv_data = row.get("Conversation", [])
-        if isinstance(conv_data, str):
-            try:
-                conv_data = eval(conv_data)
-            except Exception as e:
-                raise ValueError(f"Failed to load 'Conversation' field: {e}")
-        instance.conversation = conv_data
+        instance.conversation = archived_field(row.get("Conversation", []), list, "Conversation")
 
         # Restore the conversation state.
         state_val = row.get("State")
@@ -215,22 +208,10 @@ class Conversation:
         instance.student_persona = row.get("Student Persona", instance.student_persona)
 
         # Restore judge decisions.
-        jd_data = row.get("Judge Decisions", {})
-        if isinstance(jd_data, str):
-            try:
-                jd_data = eval(jd_data)
-            except Exception as e:
-                raise ValueError(f"Failed to load 'Judge Decisions': {e}")
+        jd_data = archived_field(row.get("Judge Decisions", {}), dict, "Judge Decisions")
         jd = {}
         for key, decisions in jd_data.items():
-            # If decisions is a string, load it as JSON.
-            if isinstance(decisions, str):
-                try:
-                    decisions = eval(decisions)
-                except Exception as e:
-                    raise ValueError(
-                        f"Failed to load judge decisions for key {key}: {e}"
-                    )
+            decisions = archived_field(decisions, list, key)
             jd[key] = [
                 JudgeResponse(
                     reasoning=d["reasoning"], decision=JudgeDecision[d["decision"]]
@@ -239,41 +220,10 @@ class Conversation:
             ]
         instance.judge_decisions = jd
 
-        # Restore solutions.
-        solutions = row.get("Solutions", [])
-        if isinstance(solutions, str):
-            try:
-                solutions = eval(solutions)
-            except Exception as e:
-                raise ValueError(f"Failed to load 'Solutions': {e}")
-        instance.solutions = solutions
-
-        # Restore rewards.
-        rewards = row.get("Rewards", [])
-        if isinstance(rewards, str):
-            try:
-                rewards = eval(rewards)
-            except Exception as e:
-                raise ValueError(f"Failed to load 'Rewards': {e}")
-        instance.rewards = rewards
-
-        # Restore initial attempts.
-        initial_attempts = row.get("Initial Attempts", [])
-        if isinstance(initial_attempts, str):
-            try:
-                initial_attempts = eval(initial_attempts)
-            except Exception as e:
-                raise ValueError(f"Failed to load 'Initial Attempts': {e}")
-        instance.initial_attempts = initial_attempts
-
-        # Restore initial rewards.
-        initial_rewards = row.get("Initial Rewards", [])
-        if isinstance(initial_rewards, str):
-            try:
-                initial_rewards = eval(initial_rewards)
-            except Exception as e:
-                raise ValueError(f"Failed to load 'Initial Rewards': {e}")
-        instance.initial_rewards = initial_rewards
+        instance.solutions = archived_field(row.get("Solutions", []), list, "Solutions")
+        instance.rewards = archived_field(row.get("Rewards", []), list, "Rewards")
+        instance.initial_attempts = archived_field(row.get("Initial Attempts", []), list, "Initial Attempts")
+        instance.initial_rewards = archived_field(row.get("Initial Rewards", []), list, "Initial Rewards")
 
         return instance
 

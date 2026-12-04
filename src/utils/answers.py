@@ -1,5 +1,7 @@
 """Exact scalar training rewards and the frozen pilot screening comparator."""
 
+import re
+
 from spark_tutor.data import scalar
 
 
@@ -13,7 +15,15 @@ def _rational(text):
     text = text.replace("−", "-")
     if len(text) > 512 or not text.isascii():
         return None
-    return scalar(text)
+    if text.startswith("$") and text.endswith("$") and text.count("$") == 2:
+        text = text[1:-1].strip()
+    percent = text.endswith("%")
+    if percent:
+        text = text.removesuffix(r"\%") if text.endswith(r"\%") else text[:-1]
+    if re.fullmatch(r"[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?", text):
+        text = text.replace(",", "")
+    number = scalar(text)
+    return number / 100 if percent and number is not None else number
 
 
 def check_equal(given_answer, real_answer):
