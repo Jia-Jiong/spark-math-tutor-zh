@@ -19,12 +19,14 @@ from .bench_tasks import (
 )
 from .io import ARMS, cache, encode, fingerprint, pack, save, stage, unpack
 
+from .service import teacher_for_item
+
 FORMAT = "spark-english-tutors-v1"
 LABELS = ("Yes", "To some extent", "No")
 
 
 def collect(
-    out, arm, teacher_id, assets, get_teacher, workers, smoke=False, train_path=None
+    out, arm, teacher_id, assets, get_teacher, workers, smoke=False, train_path=None, execution=None
 ):
     settings = {
         "release": SPEC,
@@ -36,6 +38,7 @@ def collect(
         "mr_max_tokens": 256,
         "math_max_tokens": 2048,
         "smoke": smoke,
+        "execution": execution,
         "adapter_sha": digest(Path(__file__).with_name("bench_tasks.py")),
     }
     import json
@@ -71,7 +74,7 @@ def collect(
 
             def reply(r):
                 opts = {"stop": r["stop"]} if "stop" in r else {}
-                choices, returned = actor.call(
+                choices, returned = teacher_for_item(actor, r["id"]).call(
                     messages(r),
                     temperature=0,
                     seed=42,

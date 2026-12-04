@@ -8,6 +8,7 @@ from unittest.mock import patch
 from tutor_eval.bench_tasks import DIMS, TASKS
 from tutor_eval.io import unpack
 from tutor_eval.judge import grade
+from tutor_eval.service import TeacherReplicas
 from tutor_eval.teacher_benches import collect, score_math
 
 
@@ -72,7 +73,8 @@ class TestTeacherBenchmarks(unittest.TestCase):
                 ]
 
             rubrics = {d: {"question": d, "labels": {}} for d in DIMS}
-            teacher = ToyActor()
+            replicas = [ToyActor() for _ in range(3)]
+            teacher = TeacherReplicas(replicas)
             train = out / "train.jsonl"
             train.write_text(json.dumps({"id": "train1", "problem": "q0?"}) + "\n")
             with (
@@ -90,7 +92,13 @@ class TestTeacherBenchmarks(unittest.TestCase):
                     True,
                     train,
                 )
-            self.assertEqual(len(teacher.calls), 2 + 2 * len(TASKS))
+            self.assertEqual(sum(len(replica.calls) for replica in replicas), 2 + 2 * len(TASKS))
+            for i in range(2):
+                selected = teacher.for_item(str(i))
+                self.assertIn(
+                    f"Student: q{i}?", [messages[-1]["content"] for messages in selected.calls]
+                )
+            self.assertTrue(all(replica.calls for replica in replicas))
 
             class Pair:
                 def _format_conversation(self, row, text):

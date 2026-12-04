@@ -8,7 +8,11 @@ teacher_model:
 student_model:
   model_name_or_path: ${oc.env:SPARK_STUDENT,Qwen/Qwen3.5-2B}
 judge_model:
-  model_name_or_path: ${oc.env:SPARK_TRAIN_JUDGE,Qwen/Qwen2.5-14B-Instruct-AWQ}
+  model_name_or_path: ${oc.env:SPARK_TRAIN_JUDGE,Qwen/Qwen3.8-27B-FP8}
+  vllm:
+    number_of_gpus_per_instance: 4
+    # The worker clamps this ceiling to the least-free rank minus its safety margin.
+    gpu_memory_utilization: 0.85
 dataset:
   train_datasets:
     - name_or_path: ${oc.env:TUTORRL_ZH_TRAIN_DIR}
@@ -17,23 +21,25 @@ dataset:
 train:
   max_steps: 300
 generation:
-  answer_scoring_instruction: 请逐步作答，把最终数值放入 \boxed{}。
+  number_student_attempts: 8
+  answer_scoring_instruction: Use the language of the problem, show the steps and put the final number in \boxed{}.
   tokenizer_to_use: ${teacher_model.model_name_or_path}
   isolated_rollout_python: ${oc.env:TUTORRL_ROLLOUT_PYTHON}
   ignore_rejected_judge: true
   use_thinking: false
   force_thinking: false
-  teacher_prompt_path: prompt_templates/zh/teacher_prompt.txt
-  student_attempt_prompt_path: prompt_templates/zh/student_attempt_prompt.txt
-  student_initial_attempt_prompt_path: prompt_templates/zh/student_initial_attempt_prompt.txt
-  initial_attempt_wrapper_prompt_path: prompt_templates/zh/initial_attempt_wrapper_prompt.txt
-  student_final_prompt_path: prompt_templates/zh/student_final_prompt.txt
+  teacher_prompt_path: prompt_templates/{lang}/teacher_prompt.txt
+  student_attempt_prompt_path: prompt_templates/{lang}/student_attempt_prompt.txt
+  student_initial_attempt_prompt_path: prompt_templates/{lang}/student_initial_attempt_prompt.txt
+  initial_attempt_wrapper_prompt_path: prompt_templates/{lang}/initial_attempt_wrapper_prompt.txt
+  student_final_prompt_path: prompt_templates/{lang}/student_final_prompt.txt
   student_names: [小林, 小周, 小陈, 小王, 小李, 小刘, 小张, 小徐, null]
+  student_names_en: [Lin, Zhou, Chen, Wang, Li, Liu, Zhang, Xu, null]
   student_personas_prompts_paths:
-    simple_student: prompt_templates/zh/simple_student.txt
+    simple_student: prompt_templates/{lang}/simple_student.txt
   judges_rules_prompts_paths:
-    does_not_leak_answer: prompt_templates/zh/does_not_leak_answer.txt
-    follows_pedagogical_values: prompt_templates/zh/follows_pedagogical_values.txt
+    does_not_leak_answer: prompt_templates/{lang}/does_not_leak_answer.txt
+    follows_pedagogical_values: prompt_templates/{lang}/follows_pedagogical_values.txt
 logging:
   wandb: false
   run_group: spark_zh

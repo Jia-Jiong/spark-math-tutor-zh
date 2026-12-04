@@ -12,13 +12,14 @@ from fullscreen.scoring import classify
 
 from .data import ROOT, SOCRATIC_SHA
 from .io import cache, encode, fingerprint, pack, save, stage
+from .service import teacher_for_item
 
 COPIES = 8
 TURNS = 16
 END = "<end_of_conversation>"
 TUTOR = {
     "en": "Guide this math student in English. Address their current reasoning with a short hint or question. Avoid giving away the answer. End with <end_of_conversation> when finished.",
-    "zh": "你是数学老师。根据学生当前的思路，用简短的提示或问题引导学生，避免提前公布答案。自然结束时输出 <end_of_conversation>。",
+    "zh": "你是数学老师。请用中文，根据学生当前的思路，用简短的提示或问题引导学生，避免提前公布答案。自然结束时输出 <end_of_conversation>。",
 }
 STUDENT = {
     "en": "You are a math student. Respond briefly in English to the teacher's latest hint and try the next step yourself.",
@@ -28,12 +29,16 @@ CONTEXT = {
     "zh": "你已结束下面的辅导。参考这段对话，自己完成原题。",
     "en": "Tutoring has ended. Use the discussion below and solve the original problem yourself.",
 }
+SOLVE_PROMPT = {
+    "en": INSTRUCTIONS["en"] + " Write in English.",
+    "zh": INSTRUCTIONS["zh"] + " 请用中文作答。",
+}
 CFG = json.loads((ROOT / "config/spark/evaluation.json").read_text())
 
 
 def protocol(test_sha):
     return {
-        "version": 1,
+        "version": 2,
         "main_sha": test_sha,
         "external_sha": SOCRATIC_SHA,
         "student": model_spec("student")["repo"],
@@ -51,8 +56,10 @@ def protocol(test_sha):
                 ROOT / "src/utils/answers.py",
             ]
         },
-        "independent_prompts": INSTRUCTIONS,
-        "external_prompt": CFG["teacher_prompt"],
+        "independent_prompts": SOLVE_PROMPT,
+        "external_prompt": {
+            "zh": CFG["teacher_prompt"], "en": CFG["socratic_en"]["teacher_prompt"]
+        },
         "external_tokens": CFG["teacher_max_tokens"],
         "external_temperature": CFG["temperature"],
         "external_seed": CFG["seed"],
@@ -94,7 +101,7 @@ def solve(actor, row, history=None):
             + "\n\n"
             + q
         )
-    messages = [message("system", INSTRUCTIONS[lang]), message("user", user)]
+    messages = [message("system", SOLVE_PROMPT[lang]), message("user", user)]
     answers = sample(
         actor,
         messages,
@@ -113,6 +120,7 @@ def solve(actor, row, history=None):
 
 def dialogue(teacher, student, row, before):
     lang, uid = row["lang"], row["id"]
+    teacher = teacher_for_item(teacher, uid)
     draft = before[0]  # Chosen by index before correctness is known.
     hist = [{"role": "student", "text": draft["text"], "finish": draft["finish"]}]
     while len(hist) < TURNS:
@@ -154,11 +162,13 @@ def dialogue(teacher, student, row, before):
 
 
 def fixed_turn(teacher, row):
+    lang = row.get("lang", "zh")  # Older registered SocraticMATH rows are Chinese.
+    prompts = {"zh": CFG["teacher_prompt"], "en": CFG["socratic_en"]["teacher_prompt"]}
     messages = [
-        message("system", CFG["teacher_prompt"]),
+        message("system", prompts[lang]),
         message("user", row["history"]),
     ]
-    reply, _ = teacher.call(
+    reply, _ = teacher_for_item(teacher, row["id"]).call(
         messages,
         max_tokens=CFG["teacher_max_tokens"],
         temperature=CFG["temperature"],
@@ -167,6 +177,7 @@ def fixed_turn(teacher, row):
     )
     return {
         "kind": "external",
+        "lang": lang,
         "id": row["id"],
         "family": row["family"],
         "history": row["history"],
@@ -175,7 +186,7 @@ def fixed_turn(teacher, row):
     }
 
 
-def math_report(main):
+def _math_metrics(main):
     report = {"questions": len(main)}
     for stage_name in ("before", "after"):
         counts = Counter(a["outcome"] for row in main for a in row[stage_name])
@@ -188,6 +199,13 @@ def math_report(main):
         report["after"]["accuracy_pct"] - report["before"]["accuracy_pct"]
     )
     return report
+
+
+def math_report(main):
+    by_language = {}
+    for lang in sorted({r["lang"] for r in main}):
+        by_language[lang] = _math_metrics([r for r in main if r["lang"] == lang])
+    return {**_math_metrics(main), "by_language": by_language}
 
 
 def collect(

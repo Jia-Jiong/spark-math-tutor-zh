@@ -137,12 +137,40 @@ def main():
     for key, model in [
         ("SPARK_TEACHER", "XHToken/Spark-X2.6-4B"),
         ("SPARK_STUDENT", student),
-        ("SPARK_TRAIN_JUDGE", "Qwen/Qwen2.5-14B-Instruct-AWQ"),
     ]:
         if key not in env:
             env[key] = snapshot_download(
                 model, revision=revisions[model], local_files_only=True
             )
+    if args.arm == "spark_tutorrl":
+        from src.utils.training_judge import REPO, resolve
+
+        judge = resolve(env.get("SPARK_TRAIN_JUDGE"), model_root, revisions[REPO], snapshot_download)
+        env["SPARK_TRAIN_JUDGE"] = str(judge)
+        judge_python = env.get("SPARK_TRAIN_JUDGE_PYTHON", str(rollout_python))
+        if not Path(judge_python).is_absolute() or not os.access(judge_python, os.X_OK):
+            parser.error("SPARK_TRAIN_JUDGE_PYTHON must point to an executable vLLM interpreter")
+        env["SPARK_TRAIN_JUDGE_PYTHON"] = judge_python
+        preflight = subprocess.run(
+            [judge_python, "-m", "src.utils.training_judge", str(judge)],
+            check=True, stdout=subprocess.PIPE, text=True, env=env,
+        )
+        packages = json.loads(preflight.stdout.strip().splitlines()[-1])
+        meta = {"repo": REPO, "revision": revisions[REPO], "local_path": str(judge),
+                "packages": packages,
+                "enable_thinking": False, "vllm_python": judge_python,
+                "tensor_parallel_size": 4, "votes": {"leak": "any of 2", "style": "both of 2"}}
+        tag = ("smoke-" if args.smoke else "") + args.arm
+        record = ROOT / "checkpoints" / tag / "training-judge.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        if record.exists() and json.loads(record.read_text()) != meta:
+            parser.error("Cannot resume a run with a different training judge")
+        if not record.exists():
+            with tempfile.NamedTemporaryFile(mode="w", dir=record.parent, delete=False) as tmp:
+                json.dump(meta, tmp, indent=2)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp.name, record)
     offline = env.get("SPARK_OFFLINE_C_ARCHIVE")
     if offline and (args.arm != "spark_grpo_zero" or args.smoke):
         parser.error("Classroom replay is only available for formal B")

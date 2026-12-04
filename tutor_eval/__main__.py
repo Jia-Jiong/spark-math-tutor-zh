@@ -7,13 +7,14 @@ from contextlib import ExitStack, nullcontext
 from functools import cache as remember
 from pathlib import Path
 
+from fullscreen.bank import digest
 from fullscreen.inference import model_spec, weights
 
 from .data import DEFAULT_EXTERNAL, ROOT, external, split
 from .generate import CFG, collect, protocol
 from .io import ARMS
 from .judge import compare, grade, report_abc
-from .service import Endpoint, checkpoint_id, serve
+from .service import Endpoint, TeacherReplicas, checkpoint_id, serve
 
 
 def device(role):
@@ -26,6 +27,15 @@ def device(role):
     if role == "student" and assigned[0] == assigned[1]:
         raise ValueError("Teacher and student must use different allocated devices")
     return assigned[index]
+
+
+def collection_devices():
+    # The second allocated card always owns the frozen student. Use at most the
+    # four requested devices and keep each complete Spark replica on a single card.
+    assigned = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[:4]
+    if len(assigned) < 2 or not all(assigned) or len(set(assigned)) != len(assigned):
+        raise ValueError("Collection requires distinct, explicitly allocated GPU IDs")
+    return [assigned[0], *assigned[2:]], assigned[1]
 
 
 def main():
@@ -70,7 +80,10 @@ def main():
     paired.add_argument("folder", type=Path)
     table = sub.add_parser("report")
     table.add_argument("export", type=Path)
-    table.add_argument("--include-ablation", action="store_true", help="Also report the optional zero-penalty arm")
+    table.add_argument(
+        "--include-ablation", action=argparse.BooleanOptionalAction, default=True,
+        help="Include offline B in the formal report (default: C, A and B)",
+    )
     args = parser.parse_args()
     if args.action == "prepare-benchmarks":
         from .bench_assets import prepare as fetch
@@ -123,7 +136,17 @@ def main():
             )
         base = weights("spark", models)
         qwen = weights("student", models)
-        gpu_t, gpu_s = device("teacher"), device("student")
+        teacher_gpus, gpu_s = collection_devices()
+        execution = {
+            "teacher_replicas": len(teacher_gpus),
+            "routing": "stable-item-hash-v1",
+            "workers": args.workers,
+            "native_teacher": bool(os.getenv("SPARK_NATIVE_TEACHER_PYTHON")),
+            "native_batch": os.environ.get("SPARK_NATIVE_BATCH", "4"),
+            "native_code_sha": digest(ROOT / "src/vllm/native_spark.py"),
+            "native_service_sha": digest(ROOT / "tutor_eval/spark_service.py"),
+        }
+        common["execution"] = execution
         path = (
             base
             if args.arm == "base"
@@ -147,16 +170,20 @@ def main():
                 student=True,
             )
 
-        def teacher():
-            return serve(
-                spark_python, path, base, gpu_t, args.arm, work / (args.arm + ".log")
-            )
-
         with ExitStack() as stack:
 
             @remember
             def shared_teacher():
-                return stack.enter_context(teacher())
+                # Called once on the owner thread. Each server serializes its native
+                # GPU calls; separate processes do not share random generators.
+                endpoints = []
+                for i, gpu in enumerate(teacher_gpus):
+                    engine = serve(
+                        spark_python, path, base, gpu, args.arm,
+                        work / f"{args.arm}-teacher-{i}.log",
+                    )
+                    endpoints.append(stack.enter_context(engine))
+                return TeacherReplicas(endpoints)
 
             collect(
                 args.out,
@@ -181,6 +208,7 @@ def main():
                     args.workers,
                     args.smoke,
                     args.screen_dir / "train_10000.jsonl",
+                    execution=execution,
                 )
     else:
         if args.backend == "deepseek":

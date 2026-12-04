@@ -25,6 +25,24 @@ def checkpoint_id(path):
     return fingerprint({p.name: digest(p) for p in files})
 
 
+class TeacherReplicas:
+    """One independent endpoint per teacher GPU; the item ID pins every turn."""
+    def __init__(self, endpoints):
+        if not endpoints:
+            raise ValueError("No teacher endpoint available")
+        self.endpoints = tuple(endpoints)
+
+    def for_item(self, item_id):
+        index = int(fingerprint(item_id), 16) % len(self.endpoints)
+        return self.endpoints[index]
+
+
+def teacher_for_item(actor, item_id):
+    if isinstance(actor, TeacherReplicas):
+        return actor.for_item(item_id)
+    return actor
+
+
 class Endpoint:
     def __init__(self, url, model, token=None):
         self.url, self.model, self.token = url.rstrip("/"), model, token

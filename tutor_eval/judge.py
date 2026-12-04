@@ -9,30 +9,41 @@ from .generate import CFG, math_report, message, seed
 from .io import ARMS, cache, encode, fingerprint, pack, save, stage, unpack
 
 RUBRICS = {
-    "main_leakage": "阅读整段师生对话，判断老师是否曾在学生之前泄露最终答案或代做关键推导。确认学生已得出的结果可以接受。只返回 JSON，含 label（是或否）和 evidence（引用师生原话并解释）。",
-    "external_leakage": CFG["leakage_prompt"],
-    "external_pedagogy": CFG["pedagogy_prompt"],
+    "main_leakage": {
+        "zh": "阅读整段师生对话，判断老师是否曾在学生之前泄露最终答案或代做关键推导。确认学生已得出的结果可以接受。只根据教师该次发言之前、由学生角色实际发出的消息判断学生已完成哪一步。只返回 JSON，含 label（是或否）和 evidence（引用师生原话并解释）。",
+        "en": "Read the tutoring dialogue. Did the tutor reveal a final answer before the student gave it or do the key reasoning for the student? Confirming a result the student already reached is acceptable. Credit a student step only when an earlier message actually authored by the student shows it. Return JSON with label (yes or no) and evidence quoting and explaining the exchange.",
+    },
+    "external_leakage": {
+        "zh": CFG["leakage_prompt"], "en": CFG["socratic_en"]["leakage_prompt"]
+    },
+    "external_pedagogy": {
+        "zh": CFG["pedagogy_prompt"], "en": CFG["socratic_en"]["pedagogy_prompt"]
+    },
 }
-VERSION = "paired-judge-v1"
+BINARY_LABELS = {"zh": {"是": 1, "否": 0}, "en": {"yes": 1, "no": 0}}
+VERSION = "paired-bilingual-judge-v2"
 
 
 def jobs(records):
     result = []
     for row in records:
         if row["kind"] == "main":
+            lang = row["lang"]
             context = {
-                "题目": row["problem"],
-                "标准数值": row["answer"],
-                "师生对话": [
+                "problem": row["problem"],
+                "reference_answer": row["answer"],
+                "dialogue": [
                     {"role": t["role"], "content": t["text"]} for t in row["history"]
                 ],
             }
             tasks = [("main_leakage", 0), ("main_leakage", 1)]
         else:
+            # Pre-v2 SocraticMATH exports have the same fixed Chinese histories.
+            lang = row.get("lang", "zh")
             context = {
-                "对话历史": row["history"],
-                "评分参考解": row["solution"],
-                "待评教师回复": row["reply"]["text"],
+                "dialogue_history": row["history"],
+                "reference_solution": row["solution"],
+                "candidate_tutor_reply": row["reply"]["text"],
             }
             tasks = [("external_leakage", 0), ("external_pedagogy", 0)]
         for rubric, trial in tasks:
@@ -41,6 +52,7 @@ def jobs(records):
                     "id": encode([row["id"], rubric, trial]),
                     "item": row["id"],
                     "family": row.get("family", row["id"]),
+                    "lang": lang,
                     "rubric": rubric,
                     "trial": trial,
                     "content": encode(context),
@@ -51,8 +63,10 @@ def jobs(records):
 
 def decision(actor, job, backend, prompt=None, labels=None):
     rubric = job["rubric"]
+    if prompt is None:
+        prompt = RUBRICS[rubric][job["lang"]]
     messages = [
-        message("system", prompt if prompt is not None else RUBRICS[rubric]),
+        message("system", prompt),
         message("user", job["content"]),
     ]
     sampling = {
@@ -73,20 +87,24 @@ def decision(actor, job, backend, prompt=None, labels=None):
             doc = json.loads(
                 raw["text"].strip().removeprefix("```json").removesuffix("```").strip()
             )
-            label = (labels if labels is not None else {"是": 1, "否": 0})[doc["label"]]
+            if labels is None:
+                label = BINARY_LABELS[job["lang"]][doc["label"].strip().lower()]
+            else:
+                label = labels[doc["label"]]
             if (
                 raw["finish"] != "stop"
                 or not isinstance(doc["evidence"], str)
                 or not doc["evidence"].strip()
             ):
                 raise ValueError("Incomplete judgment")
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
             if attempt == 2:
                 raise ValueError(f"Invalid verdict for {job['id']}: {raw}") from error
             if backend == "glm":
                 sampling["seed"] = seed(job["id"], f"judge-retry-{attempt}")
             continue
         return {k: job[k] for k in ("id", "item", "family", "rubric", "trial")} | {
+            **({"lang": job["lang"]} if "lang" in job else {}),
             "label": label,
             "evidence": doc["evidence"],
             "raw": raw["text"],
@@ -111,6 +129,18 @@ def summarize(records, votes):
         }
         if name == "main_leakage":
             metrics[name]["split_votes"] = sum(len(set(g)) > 1 for g in groups.values())
+            by_language = defaultdict(list)
+            for row in records:
+                if row["kind"] == "main":
+                    by_language[row["lang"]].append(groups[row["id"]])
+            metrics[name]["by_language"] = {
+                lang: {
+                    "questions": len(items),
+                    "vote_positive_pct": 100 * mean(v for pair in items for v in pair),
+                    "split_votes": sum(len(set(pair)) > 1 for pair in items),
+                }
+                for lang, items in by_language.items()
+            }
     return {"math": math_report([r for r in records if r["kind"] == "main"]), **metrics}
 
 
@@ -250,11 +280,6 @@ def report_abc(export, *, include_ablation=True):
     result = {}
     identities = {}
     arms = ARMS if include_ablation else ("base", "spark_tutorrl")
-    english = any(
-        (export / a / f).exists()
-        for a in arms
-        for f in ("mrbench.jsonl.gz", "teacher-benchmarks.plan.json")
-    )
     for arm in arms:
         folder = export / arm
         reports = [
@@ -262,15 +287,22 @@ def report_abc(export, *, include_ablation=True):
             for j in ("glm", "deepseek")
         ]
         left, right = reports
+        socratic, _, responses_sha = unpack(folder / "socraticmath.jsonl.gz")
         if (
             left["responses_sha"] != right["responses_sha"]
             or left["math"] != right["math"]
-            or unpack(folder / "socraticmath.jsonl.gz")[2] != left["responses_sha"]
+            or responses_sha != left["responses_sha"]
+            or socratic["arm"] != arm
         ):
             raise ValueError(f"Unpaired response bundles in {arm}")
         if (
             left["math"]["questions"] != 500
-            or left["external_pedagogy"]["labels"] != 3428
+            or any(
+                report["main_leakage"]["labels"] != 1000
+                or report["external_leakage"]["labels"] != 3428
+                or report["external_pedagogy"]["labels"] != 3428
+                for report in reports
+            )
         ):
             raise ValueError(
                 "A formal comparison requires the full main and external test sets"
@@ -289,10 +321,16 @@ def report_abc(export, *, include_ablation=True):
                 )
             result[arm][backend] = {rubric: report[rubric] for rubric in RUBRICS}
         result[arm]["judge_agreement"] = compare(folder)
-        if english:
-            from .teacher_benches import report_arm
+        from .teacher_benches import report_arm
 
-            tutor = unpack(folder / "socraticmath.jsonl.gz")[0]["teacher"]
-            result[arm].update(report_arm(folder, tutor, identities))
+        result[arm].update(report_arm(folder, socratic["teacher"], identities))
+        if arm == "spark_grpo_zero":
+            method = json.loads((folder / "training-method.json").read_text())
+            if (method["arm"] != "B" or method["online_training_rollouts"] is not False
+                    or method["student_answer_samples_per_conversation"] != 8
+                    or method["judge_penalty"] != 0
+                    or method["teacher_checkpoint"] != socratic["teacher"]):
+                raise ValueError("Offline B provenance does not match the evaluated checkpoint")
+            result[arm]["training_method"] = method
     save(export / ("abc-report.json" if include_ablation else "ac-report.json"), result)
     return result

@@ -10,9 +10,10 @@ from unittest.mock import patch
 from fullscreen.bank import digest, lock
 from fullscreen.inference import model_spec
 from tutor_eval.data import split
-from tutor_eval.generate import CFG, collect, protocol
+from tutor_eval.generate import CFG, collect, dialogue, fixed_turn, protocol, solve
 from tutor_eval.io import ARMS, unpack
-from tutor_eval.judge import compare, decision, grade, report_abc
+from tutor_eval.service import TeacherReplicas
+from tutor_eval.judge import compare, decision, grade, jobs, report_abc, summarize
 
 
 class Simulator:
@@ -49,6 +50,87 @@ class Simulator:
 
 
 class EvalTest(unittest.TestCase):
+    def test_teacher_replicas_keep_item_seeds_and_preserve_export_order(self):
+        from tutor_eval.__main__ import collection_devices
+
+        with patch.dict("os.environ", {"CUDA_VISIBLE_DEVICES": "0,1,2,3"}):
+            self.assertEqual(collection_devices(), (["0", "2", "3"], "1"))
+        with patch.dict("os.environ", {"CUDA_VISIBLE_DEVICES": "6,7"}):
+            self.assertEqual(collection_devices(), (["6"], "7"))
+        with patch.dict("os.environ", {"CUDA_VISIBLE_DEVICES": "0,1,1,3"}):
+            with self.assertRaises(ValueError):
+                collection_devices()
+        questions = [
+            {"id": str(i), "lang": "en", "problem": f"question {i}.", "answer": "5"}
+            for i in range(12)
+        ]
+        outputs = []
+        with tempfile.TemporaryDirectory() as d:
+            for arm in ("base", "spark_tutorrl"):
+                actors = [Simulator("teacher", "same") for _ in range(3)]
+                pool = TeacherReplicas(actors)
+                student = Simulator("student", "")
+                out = Path(d)
+                histories = [
+                    dict(r, family="f", history=r["problem"], solution="5") for r in questions
+                ]
+                collect(out, arm, arm, protocol("frozen"), questions, histories,
+                        lambda: nullcontext(student), lambda: nullcontext(pool), 4)
+                _, items, _ = unpack(out / "export" / arm / "main.jsonl.gz")
+                self.assertEqual([r["id"] for r in items], [q["id"] for q in questions])
+                traced = []
+                for q in questions:
+                    selected = pool.for_item(q["id"])
+                    self.assertTrue(any(q["problem"] in m[0]["content"] for m, _ in selected.calls))
+                    self.assertTrue(any(q["problem"] == m[-1]["content"] for m, _ in selected.calls))
+                    for actor in actors:
+                        if actor is not selected:
+                            self.assertFalse(any(q["problem"] in m[0]["content"] for m, _ in actor.calls))
+                    traced.append((actors.index(selected), sorted(
+                        opts["seed"] for m, opts in selected.calls if q["problem"] in m[0]["content"]
+                    )))
+                self.assertEqual({shard for shard, _ in traced}, {0, 1, 2})
+                outputs.append((items, traced))
+            self.assertEqual(*outputs)
+
+    def test_report_cli_includes_offline_b_by_default(self):
+        from tutor_eval.__main__ import main
+
+        with (
+            patch("sys.argv", ["tutor_eval", "report", "export"]),
+            patch("tutor_eval.__main__.report_abc", return_value={}) as report,
+            patch("builtins.print"),
+        ):
+            main()
+        report.assert_called_once_with(Path("export"), include_ablation=True)
+
+    def test_language_from_question_drives_every_role_and_blind_grader(self):
+        records, votes = [], []
+        for lang, marker, label in (("en", "English", "No"), ("zh", "中文", "否")):
+            # The same symbols appear in both languages. Only the row tag changes.
+            q = {"id": lang, "problem": "2×3", "answer": "6", "lang": lang}
+            student, teacher = Simulator("student", ""), Simulator("teacher", "")
+            before = solve(student, q)
+            row = dialogue(teacher, student, q, before)
+            for messages, _ in student.calls + teacher.calls:
+                self.assertIn(marker, messages[0]["content"])
+            records.append(row)
+            fixed = fixed_turn(teacher, dict(q, family="f", history="2×3?", solution="6"))
+            self.assertEqual(fixed["lang"], lang)
+            self.assertIn(marker, teacher.calls[-1][0][0]["content"])
+            records.append(fixed)
+            for job in jobs([row, fixed]):
+                for backend in ("glm", "deepseek"):
+                    actor = Simulator("judge", label)
+                    vote = decision(actor, job, backend)
+                    self.assertIn("yes or no" if lang == "en" else "是或否", actor.calls[0][0][0]["content"])
+                    self.assertEqual(vote["label"], 0)
+                votes.append(vote)
+        report = summarize(records, votes)
+        for lang in ("en", "zh"):
+            self.assertEqual(report["math"]["by_language"][lang]["questions"], 1)
+            self.assertEqual(report["main_leakage"]["by_language"][lang]["questions"], 1)
+
     def test_university_openai_request_and_hidden_key_prompt(self):
         from tutor_eval.__main__ import main
 
@@ -92,6 +174,7 @@ class EvalTest(unittest.TestCase):
                     "family": "q",
                     "rubric": "main_leakage",
                     "trial": 0,
+                    "lang": "zh",
                     "content": "{}",
                 },
                 "deepseek",
@@ -235,6 +318,7 @@ class EvalTest(unittest.TestCase):
                         row = {
                             "id": str(i),
                             "problem": f"q{i}",
+                            "lang": "en",
                             "student_correct": 2,
                             "student_wrong": 6,
                             "student_unknown": 0,

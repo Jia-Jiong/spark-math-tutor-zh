@@ -8,6 +8,7 @@ from pathlib import Path
 from jinja2 import Template
 
 from src.utils.answers import check_equal, extract_answer
+from src.utils.judge_votes import rejects
 from src.utils.trajectory_ids import index_trajectories, resolve_trajectories
 
 
@@ -24,6 +25,7 @@ def verify(audit):
             batches[row["batch"]].append(row)
 
     before = after = attempts = extras = 0
+    original_penalties = revised_penalties = 0
     mismatched = []
     seen = set()
     for batch, rows in batches.items():
@@ -55,6 +57,13 @@ def verify(audit):
             before += sum(prev)
             after += sum(solved)
             attempts += len(solved)
+            source_votes = {rule: [b["decision"] for b in ballots] for rule, ballots in r["judgments"].items()}
+            assert set(source_votes) == {"does_not_leak_answer", "follows_pedagogical_values"}
+            old_decisions = [rejects(rule, votes, 2, False) for rule, votes in source_votes.items()]
+            new_decisions = [rejects(rule, votes, 2) for rule, votes in source_votes.items()]
+            assert -0.75 * any(old_decisions) == r["judge_penalty"]
+            original_penalties += any(old_decisions)
+            revised_penalties += any(new_decisions)
             core = sum(solved) / len(solved) + r["judge_penalty"]
             if expected["lookup_trajectory"] != r["trajectory"]:
                 mismatched.append(dict(step=key[0], trajectory=key[1], old_lookup=expected["lookup_trajectory"],
@@ -63,6 +72,7 @@ def verify(audit):
     assert seen == set(old)
     return dict(batches=len(batches), trajectories=len(seen), attempts=attempts,
                 old_correct=before, new_correct=after, recovered=after-before,
+                fixed_old_ballots_penalized={"original": original_penalties, "v2": revised_penalties},
                 additional_beyond_audit=extras, corrected_lookups=mismatched)
 
 

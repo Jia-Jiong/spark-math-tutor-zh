@@ -18,15 +18,20 @@ def sample_conversations(
     server_port: int = 8000,
     num_samples_per_problem: int = 1,
     tokenizer: PreTrainedTokenizer = None,
+    languages: List[str] | None = None,
 ) -> List[RequestOutput]:
     server_url = f"http://localhost:{server_port}/sample_conversations"
 
     actual_problems = []
     for problem in problems:
         actual_problems.extend([problem] * num_samples_per_problem)
+    if languages is not None and len(languages) != len(problems):
+        raise ValueError("Expected one language per unique problem")
+    actual_languages = ([lang for lang in languages for _ in range(num_samples_per_problem)]
+                        if languages is not None else None)
     answers = [str(answer) for answer in answers]
     response = requests.post(
-        server_url, json={"problems": actual_problems, "meta": meta, "answers": answers, "include_trajectory_ids": True}
+        server_url, json={"problems": actual_problems, "languages": actual_languages, "meta": meta, "answers": answers, "include_trajectory_ids": True}
     )
     response.raise_for_status()
 

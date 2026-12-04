@@ -44,6 +44,8 @@ def split(folder):
         if len(part) != count:
             raise ValueError(f"Wrong item count in {name}")
         for row in part:
+            if row.get("lang") not in ("en", "zh"):
+                raise ValueError(f"Missing or unsupported question language: {row['id']}")
             text = " ".join(unicodedata.normalize("NFC", row["problem"]).split())
             if row["id"] in seen_ids or text in seen_text:
                 raise ValueError(f"Duplicate question in train/test: {row['id']}")
@@ -65,4 +67,6 @@ def external(path):
         or len({r["family"] for r in part}) != 683
     ):
         raise ValueError("Unexpected SocraticMATH histories")
-    return part
+    # This checksum identifies the published Chinese conversation histories, including
+    # items whose standalone question consists entirely of mathematical notation.
+    return [dict(row, lang="zh") for row in part]

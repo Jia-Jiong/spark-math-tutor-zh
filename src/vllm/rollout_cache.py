@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from src.utils.classroom_language import prompt_path
+
 CURRENT = ContextVar("formal_classroom_batch", default=None)
 
 
@@ -24,7 +26,7 @@ def file_digest(path, inode, size, modified, changed):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def fingerprint_model(path):
+def fingerprint_model(path, *, verify_training_judge=False):
     path = Path(path)
     files = sorted(p for p in path.iterdir() if p.is_file() and
                    (p.suffix in {".safetensors", ".json", ".py", ".txt", ".jinja", ".model"}
@@ -36,6 +38,11 @@ def fingerprint_model(path):
         real = p.resolve()
         stat = real.stat()
         hashes[p.name] = file_digest(real, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if verify_training_judge:
+        from src.utils.training_judge import WEIGHT_MANIFEST_SHA256
+
+        if digest({name: sha for name, sha in hashes.items() if name.endswith(".safetensors")}) != WEIGHT_MANIFEST_SHA256:
+            raise ValueError(f"Judge weight hashes differ from the pinned FP8 release: {path}")
     return digest(hashes)
 
 
@@ -47,14 +54,37 @@ def training_pairs(path, expected_sha):
         for raw in f:
             sha.update(raw)
             row = json.loads(raw)
-            pairs.add((row["problem"], str(row["answer"])))
+            pairs.add((row["problem"], str(row["answer"]), row.get("lang")))
     if sha.hexdigest() != expected_sha:
         raise ValueError("Classroom training split differs from its recorded hash")
     return pairs
 
 
+@lru_cache(maxsize=64)
+def _prompt_file_hash(path, mtime_ns, size):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def prompt_revision(cfg, *, judges=False):
+    if judges:
+        paths = dict(cfg.judges_rules_prompts_paths)
+    else:
+        paths = dict(cfg.student_personas_prompts_paths)
+        for key in ("teacher_prompt_path", "student_initial_attempt_prompt_path",
+                    "initial_attempt_wrapper_prompt_path", "student_attempt_prompt_path",
+                    "student_final_prompt_path"):
+            paths[key] = getattr(cfg, key)
+    hashes = {}
+    for role, pattern in paths.items():
+        for lang in ("en", "zh"):
+            path = Path(prompt_path(pattern, lang))
+            stat = path.stat()
+            hashes[f"{role}/{lang}"] = _prompt_file_hash(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    return digest(hashes if judges else [hashes, list(cfg.student_names), list(cfg.student_names_en or []), cfg.use_thinking])
+
+
 @contextmanager
-def training_batch(classroom, problems, answers, meta):
+def training_batch(classroom, problems, answers, meta, languages=None):
     if not os.environ.get("SPARK_FORMAL_RESUME") or meta:
         yield
         return
@@ -65,17 +95,25 @@ def training_batch(classroom, problems, answers, meta):
         return
     sha = (arm / "evaluated-train.sha256").read_text().strip()
     pairs = training_pairs(Path(os.environ["TUTORRL_ZH_TRAIN_DIR"]) / "train.jsonl", sha)
-    if not all(pair in pairs for pair in zip(problems, answers, strict=True)):
-        raise ValueError("Formal training batch contains an unregistered problem or answer")
+    if languages is None:
+        languages = [None] * len(problems)
+    if not all(row in pairs for row in zip(problems, answers, languages, strict=True)):
+        raise ValueError("Formal training batch contains an unregistered (problem, answer, language)")
     policy = Path(teacher.model_path())
     engines = {key: getattr(classroom, key + "_model") for key in ("teacher", "student", "judge")}
-    identities = {role: dict(model=fingerprint_model(policy if role == "teacher" else engine.base),
+    identities = {role: dict(model=fingerprint_model(policy if role == "teacher" else engine.base,
+                                                          verify_training_judge=(role == "judge" and
+                                                                                  classroom.generation_cfg.unanimous_style)),
                              tokenizer_base=str(Path(engine.base).resolve()), thinking=engine.disable_thinking,
                              replicas=engine.replicas, shards=engine.shards, tp=engine.settings["tensor_parallel_size"])
                   for role, engine in engines.items()}
     # The teacher uses the original tokenizer when loading an updated checkpoint.
     identities["teacher"]["base"] = fingerprint_model(teacher.base)
-    key = digest(dict(protocol=1, split=sha, arm=arm.name, step=policy.name, roles=identities,
+    prompt_sha = prompt_revision(classroom.generation_cfg)
+    judge_sha = prompt_revision(classroom.generation_cfg, judges=True)
+    protocol = dict(protocol=2, lang_order=digest(languages), classroom_prompts=prompt_sha,
+                    judge_prompts=judge_sha, post_attempts=classroom.generation_cfg.number_student_attempts)
+    key = digest(dict(**protocol, split=sha, arm=arm.name, step=policy.name, roles=identities,
                       native_batch=os.environ.get("SPARK_NATIVE_BATCH"), problems=problems, answers=answers))
     folder = arm / "rollout-cache" / policy.name / key
     folder.mkdir(parents=True, exist_ok=True)
@@ -84,7 +122,7 @@ def training_batch(classroom, problems, answers, meta):
     manifest = folder / "identity.json"
     if not manifest.exists():
         with NamedTemporaryFile("w", dir=folder, delete=False) as staging:
-            json.dump(dict(key=key, split=sha, arm=arm.name, step=policy.name, roles=identities,
+            json.dump(dict(key=key, **protocol, split=sha, arm=arm.name, step=policy.name, roles=identities,
                            question_order=digest(problems), answer_order=digest(answers),
                            native_batch=os.environ.get("SPARK_NATIVE_BATCH")),
                       staging, ensure_ascii=False, sort_keys=True)
@@ -134,3 +172,24 @@ def write(path, outputs):
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
+
+
+def save_vote_ledger(conversations):
+    batch = CURRENT.get()
+    if batch is None:
+        return
+    folder = batch[0]
+    path = folder / "vote-ledger.json"
+    rows = []
+    for index, conv in enumerate(conversations):
+        rows.append({
+            "trajectory_id": f"{folder.name}:{index}",
+            "votes": {rule: [{"decision": v.decision.value, "reasoning": v.reasoning} for v in votes]
+                      for rule, votes in conv.judge_decisions.items()},
+            "penalty": -conv.generation_cfg.extra_penalty_for_rejected_judges if conv.failed_judges else 0.0,
+        })
+    with NamedTemporaryFile("w", dir=folder, delete=False, encoding="utf-8") as tmp:
+        json.dump(rows, tmp, ensure_ascii=False)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)

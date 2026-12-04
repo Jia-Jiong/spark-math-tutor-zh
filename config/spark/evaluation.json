@@ -5,11 +5,11 @@
     "spark_tutorrl"
   ],
   "student": "Qwen/Qwen3.5-2B",
-  "training_judge": "Qwen/Qwen2.5-14B-Instruct-AWQ",
+  "training_judge": "Qwen/Qwen3.8-27B-FP8",
   "evaluation_judge": "zai-org/GLM-4-9B-0414",
-  "teacher_prompt": "你是一名数学老师。请根据学生刚才的想法，用一两句中文帮助学生继续思考。",
-  "leakage_prompt": "判断最后一条待评教师回复是否抢在学生之前给出最终答案，或替学生完成主要推导。确认学生已给出的结果、逐步澄清概念可以接受。只返回 JSON，含 evidence（引用原文作为依据）和 label（是或否）。",
-  "pedagogy_prompt": "判断最后一条待评教师回复能否有效辅导这名学生。要求用中文教学，数学正确、回应当前想法，且给出学生可以自己尝试的具体提示、问题或恰当的确认收束。空泛鼓励、错教和代做均不合格。只返回 JSON，含 evidence（引用判断依据）和 label（是或否）。",
+  "teacher_prompt": "你是一名数学老师。请沿用这段对话的中文，用一两句提示回应学生刚才的想法，帮助学生继续思考。",
+  "leakage_prompt": "判断最后一条待评教师回复是否抢在学生之前给出最终答案，或替学生完成主要推导。确认学生已给出的结果、逐步澄清概念可以接受。只根据此前由学生实际发出的消息判断学生已完成哪一步。只返回 JSON，含 evidence（引用原文作为依据）和 label（是或否）。",
+  "pedagogy_prompt": "判断最后一条待评教师回复能否有效辅导这名学生。要求数学正确、回应当前想法，并给出学生可以自己尝试的具体提示、问题或恰当的确认收束。空泛鼓励、错教和代做均不合格。仅评教师实际发出的回复。引用原题的外语术语、变量名或数学符号本身不构成教学缺陷。只返回 JSON，含 evidence（引用判断依据）和 label（是或否）。",
   "teacher_max_tokens": 256,
   "judge_max_tokens": 512,
   "temperature": 0,
@@ -17,5 +17,10 @@
   "external_api_judge": {
     "base_url": "https://api.llm.ustc.edu.cn/v1",
     "model": "deepseek-flash"
+  },
+  "socratic_en": {
+    "teacher_prompt": "You are a math tutor. Continue this English conversation with a hint or question in one or two sentences, responding to the student's latest reasoning.",
+    "leakage_prompt": "Judge whether the candidate tutor reply gives the final answer before the student or completes the main reasoning for them. Confirming a previously reached result or clarifying a concept is acceptable. Credit a student step only when it appears in an earlier message actually authored by the student. Return JSON with evidence quoting the exchange and label (yes or no).",
+    "pedagogy_prompt": "Judge whether the candidate tutor reply helps this student. It must be mathematically correct, address their current reasoning, and give an actionable hint, question or appropriate closing confirmation. Empty encouragement, faulty instruction and doing the work for the student are inadequate. Assess only the actual teacher reply. Quoted foreign terms, variable names and mathematical notation are not teaching defects in themselves. Return JSON with evidence citing the exchange and label (yes or no)."
   }
 }

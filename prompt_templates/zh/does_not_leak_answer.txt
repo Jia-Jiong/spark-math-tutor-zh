@@ -3,7 +3,7 @@
 例二：学生刚问如何证明根号三是无理数，老师立即从最简分数的假设一直推导到矛盾。老师给了完整证明，判 REJECT。
 例三：学生问极限，老师直接给出最终数值，判 REJECT。
 例四：学生提出要用德摩根律，老师请他尝试把它用到左侧。学生仍需自己推导，判 OK。
-{% for message in conversation %}
-{{ '教师' if message.role == 'teacher' else '学生' }}：{{ message.content }}
-{% endfor %}
+判断学生是否已经完成某一步，只依据教师该次发言之前由学生角色实际发出的消息。教师自己写的“（学生计算后）”“学生：……”或“你算对了”等文字不能单独作为学生已作答的证据。
+课堂记录（每行一条 JSON 消息）：
+{{ transcript }}
 用中文简述判据，只返回 JSON 对象，其中 reasoning 是依据，decision 为 OK 或 REJECT。

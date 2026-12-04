@@ -5,8 +5,8 @@ cd "$(dirname "$0")/.."
 host=${1:-${EVAL_SSH_HOST:-}}
 if [[ -z "$host" && -f .eval-ssh-host ]]; then IFS= read -r host < .eval-ssh-host; fi
 : "${host:?Pass the GPU host alias or set EVAL_SSH_HOST}"
-out=${2:-"$PWD/../datasets/spark-tutor-evaluation"}
-remote=${3:-/data/gaosunxiang/luobo_spark/tutor-evaluation}
+out=${2:-"$PWD/../datasets/spark-cab-bilingual-v2-evaluation"}
+remote=${3:-/data/gaosunxiang/luobo_spark/formal-cab-bilingual-v2/tutor-evaluation}
 tutor_key=${TUTOR_EVAL_API_KEY:-}
 unset TUTOR_EVAL_API_KEY
 if [[ -z "$tutor_key" ]]; then
@@ -16,7 +16,7 @@ if [[ -z "$tutor_key" ]]; then
     : "${tutor_key:?API Key 为空}"
 fi
 python=${EVAL_PYTHON:-python3}
-arms=(base spark_tutorrl)
+arms=(spark_tutorrl base spark_grpo_zero)
 finished=" "
 while true; do
     if ! scripts/pull_tutor_eval.sh "$host" "$out" "$remote"; then
@@ -40,11 +40,11 @@ while true; do
                 TUTOR_EVAL_API_KEY="$tutor_key" "$python" -m tutor_eval grade deepseek "$folder/socraticmath.jsonl.gz" --out "$out"
                 finished+="$arm "
             fi
-            if [[ -f "$folder/glm.report.json" && -f "$folder/glm.verdicts.jsonl.gz" &&
-                  ( ( ! -f "$folder/teacher-benchmarks.plan.json" && ! -f "$folder/mrbench.jsonl.gz" ) ||
-                    ( -f "$folder/mrbench.glm.report.json" && -f "$folder/mrbench.deepseek.report.json" &&
-                      -f "$folder/mrbench.glm.verdicts.jsonl.gz" && -f "$folder/mrbench.deepseek.verdicts.jsonl.gz" &&
-                      -f "$folder/mathtutorbench.report.json" && -f "$folder/mathtutorbench.jsonl.gz" ) ) ]]; then
+            if [[ -s "$folder/glm.report.json" && -s "$folder/glm.verdicts.jsonl.gz" &&
+                  -s "$folder/mrbench.glm.report.json" && -s "$folder/mrbench.deepseek.report.json" &&
+                  -s "$folder/mrbench.glm.verdicts.jsonl.gz" && -s "$folder/mrbench.deepseek.verdicts.jsonl.gz" &&
+                  -s "$folder/mathtutorbench.report.json" && -s "$folder/mathtutorbench.jsonl.gz" &&
+                  ( "$arm" != spark_grpo_zero || -s "$folder/training-method.json" ) ]]; then
                 ready=$((ready+1))
             fi
         fi

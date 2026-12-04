@@ -107,6 +107,7 @@ class GenerationConfig:
     number_student_attempts: int = 8
     # If any judge attempt is rejected we give a negative reward and no reward computation is performed.
     number_judge_attempts: int = 2
+    unanimous_style: bool = False
     ignore_rejected_judge: bool = False  # We do not ignore rejected judge attempts.
     forced_conversation_type: Optional[str] = None  # 'guided' or 'attempt
     use_thinking: bool = False
@@ -122,6 +123,7 @@ class GenerationConfig:
     server_port: int = 8005
     use_experimental_shared_memory: bool = False
 
+    student_names_en: Optional[list[Optional[str]]] = None
     student_names: list[str | None] = field(
         default_factory=lambda: [
             "Alex",

@@ -448,7 +448,7 @@ class ClassroomGRPOTrainer(Trainer):
 
     def _set_signature_columns_if_needed(self):
         if self._signature_columns is None:
-            self._signature_columns = ["prompt", "answer"]
+            self._signature_columns = ["prompt", "answer", "lang"]
 
     def get_train_dataloader(self):
         if self.train_dataset is None:
@@ -906,6 +906,7 @@ class ClassroomGRPOTrainer(Trainer):
             end_slice = (self.node_id + 1) * num_prompts_per_node
             ordered_set_of_prompts = ordered_set_of_prompts[start_slice:end_slice]
             local_answers = local_answers[start_slice:end_slice]
+            languages = [item.get("lang") for item in inputs[::self.num_generations]][start_slice:end_slice]
             # we duplicate the answers by num_generations
             real_answers = []
             for answer in local_answers:
@@ -921,11 +922,13 @@ class ClassroomGRPOTrainer(Trainer):
                 all_outputs = replay_batch(
                     offline, self.state.global_step, all_prompts_text, real_answers,
                     self.replay_generation, self.tokenizer, self.replay_split,
+                    languages=[lang for lang in languages for _ in range(self.num_generations)],
                 )
             else:
                 all_outputs: list[RequestOutput] = sample_conversations(
                     ordered_set_of_prompts,
                     answers=real_answers,
+                    languages=languages,
                     meta=meta_info_shared,
                     server_port=self.server_port,
                     num_samples_per_problem=self.num_generations,

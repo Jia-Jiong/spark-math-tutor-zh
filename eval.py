@@ -68,6 +68,8 @@ def main(cfg: EvalConfig):
         problem_we_sample,
         answer_we_sample,
         compute_initial_attempt=cfg.recompute_initial_attempts,
+        languages=([lang for lang in eval_data["lang"] for _ in range(number_of_times_to_average)]
+                   if "lang" in eval_data.column_names else None),
     )
 
     logger.info("Computing metrics...")

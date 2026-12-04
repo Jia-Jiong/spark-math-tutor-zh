@@ -7,13 +7,21 @@ case "$arm" in base|spark_grpo_zero|spark_tutorrl) ;; *) exit 2;; esac
 : "${TUTORRL_ROLLOUT_PYTHON:?Set the Spark vLLM environment Python}"
 root=${SCREEN_ROOT:-/data/gaosunxiang/luobo_spark}
 assets=${TEACHER_BENCH_ASSETS:-$root/teacher-benchmarks}
-out=${EVAL_OUT:-$root/tutor-evaluation}
+out=${EVAL_OUT:-$root/formal-cab-bilingual-v2/tutor-evaluation}
 screen=${SCREEN_OUT:-$root/mixed-screen/full}
 external=${EVAL_EXTERNAL:-../datasets/tutorrl_zh_mixed_v2/socraticmath.scored.jsonl}
 python=${TRAIN_PYTHON:-python}
 export MODEL_ROOT=${MODEL_ROOT:-$root/models}
 export SPARK_STUDENT="$MODEL_ROOT/Qwen3.5-2B" SPARK_TEACHER="$MODEL_ROOT/Spark-X2.6-4B"
-export SPARK_TRAIN_JUDGE=${SPARK_TRAIN_JUDGE:-$MODEL_ROOT/Qwen2.5-14B-Instruct-AWQ}
+export SPARK_TRAIN_JUDGE=${SPARK_TRAIN_JUDGE:-$MODEL_ROOT/Qwen3.8-27B-FP8}
+if [[ "$arm" == spark_grpo_zero ]]; then
+    expected="$(pwd -P)/checkpoints/spark_tutorrl"
+    [[ "${SPARK_OFFLINE_C_ARCHIVE:-}" == "$expected" && -s "$expected/curve/000300.json" ]] || {
+        echo "B requires this run's completed C classroom archive: $expected" >&2; exit 2;
+    }
+elif [[ -n "${SPARK_OFFLINE_C_ARCHIVE:-}" ]]; then
+    echo 'Only B can replay archived C classrooms' >&2; exit 2
+fi
 mkdir -p "$out/work"
 # The checkpoints and classroom training port are shared across runs in this checkout.
 exec 9>checkpoints-eval.lock
@@ -48,3 +56,21 @@ fi
 "$python" -m tutor_eval collect "$arm" --screen-dir "$screen" --external "$external" --out "$out" --teacher-benchmarks "$assets"
 "$python" -m tutor_eval score-mathtutorbench "$out/export/$arm/mathtutorbench.jsonl.gz" --assets "$assets" --out "$out"
 "$python" -m tutor_eval grade glm "$out/export/$arm/socraticmath.jsonl.gz" "$out/export/$arm/mrbench.jsonl.gz" --out "$out"
+
+if [[ "$arm" == spark_grpo_zero ]]; then
+    "$python" - "$out/export/$arm/training-method.json" <<'PYMETA'
+import os
+import sys
+from pathlib import Path
+from tutor_eval.io import save
+from tutor_eval.service import checkpoint_id
+
+archive = Path(os.environ["SPARK_OFFLINE_C_ARCHIVE"])
+save(Path(sys.argv[1]), dict(arm="B", method="offline grouped policy updates on fixed C trajectories",
+     teacher_initialization="original Spark-X2.6-4B", archive=str(archive),
+     teacher_checkpoint=checkpoint_id(Path("checkpoints/spark_grpo_zero/model")),
+     train_sha256=(archive / "evaluated-train.sha256").read_text().strip(),
+     student_answer_samples_per_conversation=8, judge_penalty=0, online_training_rollouts=False,
+     evaluation="fresh rollouts from trained B"))
+PYMETA
+fi

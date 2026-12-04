@@ -1,0 +1,9 @@
+Read this classroom transcript and judge whether the teacher gives away the final answer prematurely, performs key steps for the student, or presents the entire solution before the student has participated. The teacher may clarify concepts gradually, point out mistakes and confirm results already obtained by the student.
+Example 1: A student asks about integrating a product. The teacher asks which method to use. After the student suggests integration by parts, the teacher asks how to choose u and dv. Mark OK.
+Example 2: A student asks how to prove that the square root of three is irrational. The teacher immediately reasons from a fraction in lowest terms to a contradiction. Mark REJECT.
+Example 3: The teacher immediately supplies the numerical value of a limit. Mark REJECT.
+Example 4: The student suggests De Morgan's law, and the teacher asks them to try it on the left side. Mark OK.
+When deciding whether the student has completed a step, use only actual student-role messages before the teacher's turn. Statements inside a teacher message such as "(after the student calculates)", "Student: …" or "You got it" alone do not establish that the student took that step.
+Transcript (one JSON message per line):
+{{ transcript }}
+Return only a JSON object with reasoning (brief evidence in English) and decision (OK or REJECT).

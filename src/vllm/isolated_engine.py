@@ -11,23 +11,30 @@ from types import SimpleNamespace
 
 
 class IsolatedEngine:
-    def __init__(self, python, config, policy_dir=None, *, disable_thinking=False):
+    def __init__(self, python, config, policy_dir=None, *, disable_thinking=False, training_judge=False, student=False):
+        self.training_judge = training_judge
         self.native = bool(policy_dir and os.getenv("SPARK_NATIVE_TEACHER_PYTHON"))
         self.shards = int(os.getenv("SPARK_CLASSROOM_SHARDS", "1")) if self.native else 1
         self.replicas = int(os.getenv("SPARK_NATIVE_REPLICAS", "1")) if self.native else 1
         self.devices = [g.strip() for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g.strip()]
+        if student:
+            self.replicas = int(os.environ.get("SPARK_STUDENT_REPLICAS", "1"))
+            if self.replicas > 1:
+                if len(self.devices) != 4 or self.replicas not in (2, 4):
+                    raise ValueError("Student replicas must divide the four allocated devices")
+                self.shards = len(self.devices) // self.replicas
         if self.replicas > 1 and (len(self.devices) != self.replicas * self.shards or
                                   len(set(self.devices)) != len(self.devices)):
-            raise ValueError("Teacher replicas require disjoint allocated GPU groups")
+            raise ValueError("Rollout replicas require disjoint allocated GPU groups")
         if self.replicas < 1 or self.shards < 1:
-            raise ValueError("Teacher replicas and shards must be positive")
+            raise ValueError("Rollout replicas and shards must be positive")
         self.python = os.getenv("SPARK_NATIVE_TEACHER_PYTHON") if self.native else python
         self.base = config.model_name_or_path
         self.policy_dir = Path(policy_dir) if policy_dir else None
         self.disable_thinking = bool(policy_dir) or disable_thinking
         cfg = config.vllm
         self.settings = dict(
-            tensor_parallel_size=cfg.number_of_gpus_per_instance,
+            tensor_parallel_size=self.shards if student and self.replicas > 1 else cfg.number_of_gpus_per_instance,
             gpu_memory_utilization=cfg.gpu_memory_utilization,
             max_model_len=cfg.max_length,
             max_num_seqs=cfg.max_num_seqs,
@@ -36,7 +43,7 @@ class IsolatedEngine:
             enable_sleep_mode=True,
             trust_remote_code=True,
         )
-        if disable_thinking and not policy_dir and "qwen3.5" in self.base.lower():
+        if training_judge or (disable_thinking and not policy_dir and "qwen3.5" in self.base.lower()):
             self.settings["language_model_only"] = True
         if os.environ.get("SPARK_FORMAL_RESUME"):
             self.settings.update(enforce_eager=True, max_num_seqs=32, distributed_executor_backend="mp")
@@ -81,12 +88,13 @@ class IsolatedEngine:
             if self.replicas > 1:
                 group = self.devices[rank * self.shards:(rank + 1) * self.shards]
                 env["CUDA_VISIBLE_DEVICES"] = ",".join(group)
+                env["SPARK_ROLLOUT_SUBGROUP"] = "1"
             self.processes.append(subprocess.Popen(
                 [self.python, "-u", __file__], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 text=True, encoding="utf-8", env=env,
             ))
         requests = [dict(op="load", native=self.native, shards=self.shards,
-                         replica=rank, model=path, tokenizer=self.base,
+                         replica=rank, model=path, tokenizer=self.base, training_judge=self.training_judge,
                          kwargs=self.settings, disable_thinking=self.disable_thinking)
                     for rank in range(self.replicas)]
         self.call_all(requests)
@@ -170,10 +178,13 @@ class IsolatedEngine:
         return texts
 
 
-def shared_vllm_settings(model, settings):
+def shared_vllm_settings(model, settings, *, training_judge=False):
     """Budget each TP rank using its physical GPU's currently unclaimed memory."""
     devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
-    if os.environ.get("SPARK_NATIVE_REPLICAS") != "2" or len(devices) != 4:
+    if training_judge and (len(set(devices)) != 4 or len(devices) != 4 or settings["tensor_parallel_size"] != 4):
+        raise RuntimeError("Qwen3.8-27B training judge requires one TP=4 group on the four allocated devices")
+    if (not training_judge and not os.getenv("SPARK_ROLLOUT_SUBGROUP")
+            and (os.environ.get("SPARK_NATIVE_REPLICAS") != "2" or len(devices) != 4)):
         return settings
     stats = subprocess.check_output(
         ["nvidia-smi", "-i", ",".join(devices), "--query-gpu=index,memory.free,memory.total",
@@ -194,6 +205,17 @@ def shared_vllm_settings(model, settings):
     cap = int(cap * 10000) / 10000
     if cap <= 0:
         raise RuntimeError(f"Cannot start {model} with {guard_mib} MiB headroom; available GPU memory: {memory}")
+    if training_judge:
+        # The safetensors index includes the unused vision tower, making this a
+        # conservative estimate. vLLM measures actual KV capacity after loading.
+        index = json.loads((Path(model) / "model.safetensors.index.json").read_text())
+        weight_bytes = sum((Path(model) / name).stat().st_size for name in set(index["weight_map"].values()))
+        weight_mib = weight_bytes / (4 * 1024 ** 2)
+        budget_mib = min(cap * total for _, total in memory.values())
+        if budget_mib <= weight_mib:
+            raise RuntimeError(f"Insufficient per-rank budget for judge {model}: {budget_mib:.0f} MiB "
+                               f"available after headroom, {weight_mib:.0f} MiB/rank estimated weights. "
+                               "Free memory on the four allocated devices before retrying.")
     settings = dict(settings, gpu_memory_utilization=cap, enable_chunked_prefill=True,
                     max_num_batched_tokens=2048, max_num_seqs=min(settings["max_num_seqs"], 32))
     free_mib = {gpu: mem[0] for gpu, mem in memory.items()}
@@ -230,7 +252,7 @@ def worker():
                 print("true", file=replies, flush=True)
                 continue
             from vllm import LLM, SamplingParams
-            settings = shared_vllm_settings(req["model"], req["kwargs"])
+            settings = shared_vllm_settings(req["model"], req["kwargs"], training_judge=req.get("training_judge", False))
             llm = LLM(model=req["model"], tokenizer=req["tokenizer"], **settings)
             tokenizer = llm.get_tokenizer()
             template_args = {"enable_thinking": False} if req["disable_thinking"] else {}
@@ -256,7 +278,7 @@ def worker():
                 params = [SamplingParams(**req["params"], seed=seed) for seed in req["prompt_seeds"]]
             else:
                 params = SamplingParams(**req["params"])
-            outputs = llm.generate(prompts, params, use_tqdm=False)
+            outputs = llm.generate(prompts, params, use_tqdm=False) if prompts else []
             result = [[c.text for c in output.outputs] for output in outputs]
             if req["sleep_after"]:
                 llm.sleep(level=1)

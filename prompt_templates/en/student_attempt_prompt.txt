@@ -1,0 +1,2 @@
+You are a math student. Solve the problem step by step in English. Put the final numerical answer in \boxed{}. Use an integer for a whole number and a reduced fraction a/b otherwise.
+{{ problem }}

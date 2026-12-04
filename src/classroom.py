@@ -3,7 +3,9 @@ from src.vllm.isolated_engine import IsolatedEngine
 # Main Classroom Logic Class. Here is where the rollouts are created.
 #####################################################################
 
+from copy import copy
 from functools import lru_cache
+from pathlib import Path
 import os
 import re
 import gc
@@ -28,6 +30,8 @@ from config.train_rl_model import (
 )
 from src.vllm.data_parallel_vllm import ParallelvLLMInference, InferenceTask
 from src.utils.utils import check_equal, extract_answer
+from src.utils.judge_votes import rejects, parse_ballot
+from src.utils.classroom_language import prompt_path
 from src.inference_providers.open_router_inference import OpenRouterInference
 from src.inference_providers.gemini_api_inference import GeminiInference
 import logging
@@ -63,7 +67,12 @@ class JudgeResponse(BaseModel):
 
 @lru_cache(maxsize=1000)
 def read_template(path: str) -> Template:
-    return Template(open(path).read())
+    return Template(template_source(path))
+
+
+@lru_cache(maxsize=1000)
+def template_source(path: str) -> str:
+    return Path(path).read_text(encoding="utf-8")
 
 
 @lru_cache(maxsize=1)
@@ -79,11 +88,15 @@ class Conversation:
         generation_cfg: GenerationConfig,
         forced_type: ConversationType = None,
         forced_student_name: str = None,
+        lang: str | None = None,
     ):
         self.problem = problem
         self.answer = answer
         self.generation_cfg = generation_cfg
+        self.lang = lang
         self.conversation = []  # list of dicts: {role: str, content: str}
+        self._counted_messages = 0
+        self._conversation_tokens = 0
         self.state = ConversationState.START
         problem_hash = hash(problem)
         self.type: ConversationType = (
@@ -91,10 +104,11 @@ class Conversation:
             if forced_type is None
             else forced_type
         )
+        names = generation_cfg.student_names
+        if lang == "en" and generation_cfg.student_names_en:
+            names = generation_cfg.student_names_en
         self.student_name = (
-            generation_cfg.student_names[
-                problem_hash % len(generation_cfg.student_names)
-            ]
+            names[problem_hash % len(names)]
             if forced_student_name is None
             else forced_student_name
         )
@@ -106,26 +120,26 @@ class Conversation:
             % len(list(generation_cfg.student_personas_prompts_paths.keys()))
         ]
         self.system_prompt_student = read_template(
-            generation_cfg.student_personas_prompts_paths[self.student_persona]
+            prompt_path(generation_cfg.student_personas_prompts_paths[self.student_persona], lang)
         ).render(student_name=self.student_name, problem=problem)
         self.system_prompt_teacher = read_template(
-            generation_cfg.teacher_prompt_path
+            prompt_path(generation_cfg.teacher_prompt_path, lang)
         ).render(
             student_name=self.student_name,
             problem=problem,
             include_thinking=generation_cfg.use_thinking,
         )
         self.system_prompt_student_attempt = read_template(
-            generation_cfg.student_initial_attempt_prompt_path
+            prompt_path(generation_cfg.student_initial_attempt_prompt_path, lang)
         ).render(problem=problem)
         self.initial_attempt_wrapper = read_template(
-            generation_cfg.initial_attempt_wrapper_prompt_path
+            prompt_path(generation_cfg.initial_attempt_wrapper_prompt_path, lang)
         )
         self.student_final_prompt = read_template(
-            generation_cfg.student_final_prompt_path
+            prompt_path(generation_cfg.student_final_prompt_path, lang)
         ).render()
         self.student_attempt = read_template(
-            generation_cfg.student_attempt_prompt_path
+            prompt_path(generation_cfg.student_attempt_prompt_path, lang)
         ).render(problem=problem)
 
         self.judge_evaluation_type = None
@@ -141,19 +155,12 @@ class Conversation:
         self.failed_judges = False
 
         # SocraticLM special treatment.
-        if (
-            "teacher_message" in open(generation_cfg.teacher_prompt_path).read()
-            and "teacher_message" in open(generation_cfg.teacher_prompt_path).read()
-        ):
-            self.system_prompt_teacher = read_template(
-                generation_cfg.teacher_prompt_path
-            ).render()
-            start_user_message = read_template(
-                generation_cfg.teacher_prompt_path
-            ).render(problem=problem, user_message=True)
-            teacher_start_message = read_template(
-                generation_cfg.teacher_prompt_path
-            ).render(teacher_message=True)
+        teacher_path = prompt_path(generation_cfg.teacher_prompt_path, lang)
+        if "teacher_message" in template_source(teacher_path):
+            teacher_template = read_template(teacher_path)
+            self.system_prompt_teacher = teacher_template.render()
+            start_user_message = teacher_template.render(problem=problem, user_message=True)
+            teacher_start_message = teacher_template.render(teacher_message=True)
             self.conversation.append({"role": "student", "content": start_user_message})
             self.conversation.append(
                 {"role": "teacher", "content": teacher_start_message}
@@ -184,6 +191,7 @@ class Conversation:
             generation_cfg=generation_cfg,
             forced_type=forced_type,
             forced_student_name=row.get("Student Name"),
+            lang=row.get("lang"),
         )
 
         # Restore conversation list. If stored as string, assume JSON and load.
@@ -285,15 +293,11 @@ class Conversation:
             self.state = ConversationState.STUDENT_TURN
 
     def _exceeded_max_tokens(self):
-        return (
-            sum(
-                [
-                    len(self.tokenizer.encode(message["content"]))
-                    for message in self.conversation
-                ]
-            )
-            > self.generation_cfg.max_tokens_in_conversation
-        )
+        # Classroom messages are append-only. Restored histories start with an empty count.
+        for message in self.conversation[self._counted_messages:]:
+            self._conversation_tokens += len(self.tokenizer.encode(message["content"]))
+        self._counted_messages = len(self.conversation)
+        return self._conversation_tokens > self.generation_cfg.max_tokens_in_conversation
 
     def _hide_thinking(self, content: str):
         # We remove everything between <think> and </think>
@@ -371,20 +375,23 @@ class Conversation:
             return [
                 {
                     "role": "user",
-                    "content": Template(
-                        open(
-                            self.generation_cfg.judges_rules_prompts_paths[judge_rule]
-                        ).read()
-                    ).render(conversation=self._get_hidden_conversation()),
+                    "content": self.judge_prompt(judge_rule),
                 }
             ]
 
         elif self.state == ConversationState.GENERATE_SOLUTION:
-            conversation = [
-                {"role": "system", "content": self.system_prompt_student}
-            ] + self._get_conversation_from_student_perspective()
-            conversation.append({"role": "user", "content": self.student_final_prompt})
-            return conversation
+            return self.student_final_messages()
+
+    def judge_prompt(self, rule: str) -> str:
+        path = prompt_path(self.generation_cfg.judges_rules_prompts_paths[rule], self.lang)
+        messages = self._get_hidden_conversation()
+        transcript = "\n".join(json.dumps(message, ensure_ascii=False) for message in messages)
+        return read_template(path).render(conversation=messages, transcript=transcript)
+
+    def student_final_messages(self):
+        history = self._get_conversation_from_student_perspective()
+        return [{"role": "system", "content": self.system_prompt_student},
+                *history, {"role": "user", "content": self.student_final_prompt}]
 
     def add_message(self, content: str):
         if self.state == ConversationState.TEACHER_TURN:
@@ -420,13 +427,15 @@ class Conversation:
     def add_judge_decisions(self, decisions: List[JudgeResponse]):
         if self.state != ConversationState.JUDGE_TURN:
             raise ValueError("We are not in the judge turn state")
+        rejected = rejects(self.judge_evaluation_type, [d.decision.value for d in decisions],
+                           self.generation_cfg.number_judge_attempts,
+                           self.generation_cfg.unanimous_style)
         self.judge_decisions[self.judge_evaluation_type] = decisions
-        for decision in decisions:
-            if decision.decision == JudgeDecision.REJECT:
-                self.failed_judges = True
-                if not self.generation_cfg.ignore_rejected_judge:
-                    self.state = ConversationState.END
-                    return
+        if rejected:
+            self.failed_judges = True
+            if not self.generation_cfg.ignore_rejected_judge:
+                self.state = ConversationState.END
+                return
         if len(self.judge_decisions) == len(
             self.generation_cfg.judges_rules_prompts_paths
         ):
@@ -557,6 +566,7 @@ class Conversation:
                 {
                     "State": self.state.name,
                     "Problem": self.problem,
+                    "lang": self.lang,
                     "Answer": self.answer,
                     "Conversation": self.conversation,
                     "Type": self.type.name,
@@ -647,7 +657,7 @@ class Classroom:
             self.student_model = IsolatedEngine(
                 generation_cfg.isolated_rollout_python,
                 student_model_cfg,
-                disable_thinking=True,
+                disable_thinking=True, student=True,
             )
         elif self.student_model_cfg.use_openrouter:
             self.student_model = OpenRouterInference(
@@ -678,7 +688,10 @@ class Classroom:
         self.student_model.sleep()
 
         if generation_cfg.isolated_rollout_python:
-            self.judge_model = IsolatedEngine(generation_cfg.isolated_rollout_python, judge_model_cfg)
+            self.judge_model = IsolatedEngine(
+                os.environ.get("SPARK_TRAIN_JUDGE_PYTHON", generation_cfg.isolated_rollout_python),
+                judge_model_cfg, disable_thinking=True, training_judge=True,
+            )
         elif self.judge_model_cfg.use_openrouter:
             self.judge_model = OpenRouterInference(
                 self.judge_model_cfg.model_name_or_path
@@ -828,6 +841,19 @@ class Classroom:
             conv.add_message(utterance)
         return student_utterances
 
+    def _sample_final_answers(self, conversations):
+        logger.info("==========Sampling solutions==========")
+        start = time.monotonic()
+        responses = self.student_model.run_batch(
+            [conv.student_final_messages() for conv in conversations], self.sampling_params_student_solution
+        )
+        if len(responses) != len(conversations) or any(
+            len(response.outputs) != self.generation_cfg.number_student_attempts for response in responses
+        ):
+            raise RuntimeError("Incomplete student post-class samples")
+        logger.info("Took %s seconds.", time.monotonic() - start)
+        return [[output.text for output in response.outputs] for response in responses]
+
     def sample_conversations(
         self,
         problems: List[str],
@@ -835,6 +861,7 @@ class Classroom:
         forced_type: ConversationType = None,
         meta: dict = {},
         compute_initial_attempt: bool = False,
+        languages: List[str] | None = None,
     ) -> List[Conversation]:
         # If we force a certain type of conversation we set it here.
         if forced_type is None:
@@ -846,13 +873,13 @@ class Classroom:
                 forced_type = None
 
         conversations = []
-        for problem, answer in tqdm(
-            zip(problems, answers),
+        for problem, answer, lang in tqdm(
+            zip(problems, answers, languages if languages is not None else [None] * len(problems), strict=True),
             total=len(problems),
             desc="Initializing conversations",
         ):
             conversations.append(
-                Conversation(problem, answer, self.generation_cfg, forced_type)
+                Conversation(problem, answer, self.generation_cfg, forced_type, lang=lang)
             )
 
         # Start the conversations.
@@ -875,7 +902,8 @@ class Classroom:
                 )
 
             prompts_for_rewards = [
-                conversation.get_initial_solutions_for_reward()
+                conversation.initial_attempts if self.reward_model_cfg.model_name_or_path == "Answer"
+                else conversation.get_initial_solutions_for_reward()
                 for conversation in conversations
             ]
             lengths = [len(prompts) for prompts in prompts_for_rewards]
@@ -927,13 +955,6 @@ class Classroom:
                 if len(conversations_to_process) == 0:
                     continue
 
-                # We get the messages from the conversations (not used further here since helper methods call get_conversation internally)
-                messages = [
-                    conversation.get_conversation()
-                    for conversation in conversations_to_process
-                ]
-
-                # We get the responses from the model using our helper functions.
                 if state_to_process == ConversationState.TEACHER_TURN:
                     self.generate_next_teacher_utterances(
                         conversations_to_process, meta
@@ -946,86 +967,29 @@ class Classroom:
 
                 logger.info(f"Took {time.time() - start_time} seconds.")
 
-        # The formal training RPC owns these inference workers. Its teacher will
-        # not speak again in this batch; the already-warm student solves after judging.
+        # For a soft penalty every completed class must solve regardless of its votes.
+        # Use the warm student now, then release its process and KV cache before the large judge.
         from src.vllm.rollout_cache import CURRENT
         release_finished = CURRENT.get() is not None and os.environ.get("SPARK_REF_CPU_OFFLOAD") == "1"
         if release_finished and isinstance(self.teacher_model, IsolatedEngine):
             self.teacher_model.close()
         else:
             self.teacher_model.sleep()
-        self.student_model.sleep()
+        early_solutions = None
+        if (release_finished and self.generation_cfg.ignore_rejected_judge
+                and self.generation_cfg.number_judge_attempts and isinstance(self.student_model, IsolatedEngine)):
+            if any(conv.state != ConversationState.JUDGE_TURN for conv in conversations):
+                raise RuntimeError("Expected completed classrooms before collecting their final answers")
+            early_solutions = self._sample_final_answers(conversations)
+            self.student_model.close()
+        else:
+            self.student_model.sleep()
 
         # We now evaluate the judge rules
         logger.info(("=" * 10) + "Running judges" + ("=" * 10))
         start_time = time.time()
 
-        num_attempts_required = self.generation_cfg.number_judge_attempts
-        max_rounds = 5
-        while any(
-            [
-                conversation.state == ConversationState.JUDGE_TURN
-                for conversation in conversations
-            ]
-        ):
-            logger.info(("=" * 15) + "Judges round" + ("=" * 15))
-            # Select conversations in judge turn.
-            conversations_to_process = [
-                conv
-                for conv in conversations
-                if conv.state == ConversationState.JUDGE_TURN
-            ]
-
-            # Dictionary to collect valid JudgeResponse objects per conversation.
-            valid_responses = {conv: [] for conv in conversations_to_process}
-
-            for _judge_round in range(max_rounds):
-                logger.info(
-                    ("=" * 10) + f"Judges inner round {_judge_round}" + ("=" * 10)
-                )
-                pending = []  # List of tuples: (conversation, message)
-                # For each conversation, schedule as many generations as are missing.
-                for conv in conversations_to_process:
-                    missing = num_attempts_required - len(valid_responses[conv])
-                    if missing > 0:
-                        for _ in range(missing):
-                            pending.append((conv, conv.get_conversation()))
-
-                if not pending:
-                    break  # All conversations have enough valid responses.
-                logger.info("Number of pending judge responses:" + str(len(pending)))
-
-                # Run a batch for all pending messages.
-                pending_messages = [msg for _, msg in pending]
-                responses = self.judge_model.run_batch(
-                    pending_messages, self.sampling_params_judge
-                )
-
-                # Map each response back to its conversation.
-                for (conv, _), response in zip(pending, responses):
-                    for output in response.outputs:
-                        try:
-                            # We only take stuff that is between { and }
-                            out_text = output.text[
-                                output.text.find("{") : output.text.rfind("}") + 1
-                            ].replace("\\", "")
-                            decision = JudgeResponse(
-                                **json.loads(out_text, strict=False)
-                            )
-                            valid_responses[conv].append(decision)
-                        except Exception as e:
-                            continue
-
-            # For any conversation still missing valid responses, add default decisions.
-            for conv in conversations_to_process:
-                while len(valid_responses[conv]) < num_attempts_required:
-                    logger.warning(
-                        "Judge decision ran out of attempts, adding default decision"
-                    )
-                    valid_responses[conv].append(
-                        JudgeResponse(reasoning="max turns exceeded", decision="OK")
-                    )
-                conv.add_judge_decisions(valid_responses[conv])
+        self._collect_judge_votes(conversations)
 
         if release_finished and isinstance(self.judge_model, IsolatedEngine):
             self.judge_model.close()
@@ -1033,31 +997,16 @@ class Classroom:
             self.judge_model.sleep()
         logger.info(f"Took {time.time() - start_time} seconds.")
 
-        # We now generate the solutions
-        logger.info(("=" * 10) + "Sampling solutions" + ("=" * 10))
-        start_time = time.time()
-        conversations_to_process = [
-            conversation
-            for conversation in conversations
-            if conversation.state == ConversationState.GENERATE_SOLUTION
-        ]
-        logger.info(
-            f"Generating solutions for {len(conversations_to_process)} conversations"
-        )
-
-        if len(conversations_to_process) > 0:
-            messages = [
-                conversation.get_conversation()
-                for conversation in conversations_to_process
-            ]
-            responses = self.student_model.run_batch(
-                messages, self.sampling_params_student_solution
-            )
-            for conversation, response in zip(conversations_to_process, responses):
-                conversation.add_solutions([output.text for output in response.outputs])
-
-        self.student_model.sleep()
-        logger.info(f"Took {time.time() - start_time} seconds.")
+        ready = [conv for conv in conversations if conv.state == ConversationState.GENERATE_SOLUTION]
+        if early_solutions is None:
+            solutions = self._sample_final_answers(ready) if ready else []
+            self.student_model.sleep()
+        else:
+            if ready != conversations:
+                raise RuntimeError("Soft judge changed classroom eligibility after student sampling")
+            solutions = early_solutions
+        for conversation, answers in zip(ready, solutions, strict=True):
+            conversation.add_solutions(answers)
 
         # Compute rewards.
         logger.info(("=" * 10) + "Computing Rewards" + ("=" * 10))
@@ -1072,7 +1021,8 @@ class Classroom:
             all_answers = []
             lengths = []
             for conv in reward_convs:
-                prompts = conv.get_solutions_for_reward()
+                prompts = (conv.solutions if self.reward_model_cfg.model_name_or_path == "Answer"
+                           else conv.get_solutions_for_reward())
                 lengths.append(len(prompts))
                 all_prompts.extend(prompts)
                 all_answers.extend([conv.answer] * len(prompts))
@@ -1097,6 +1047,47 @@ class Classroom:
         self.conversation_sets.append(conversations)
         return conversations
 
+    def _collect_judge_votes(self, conversations):
+        from src.vllm.rollout_cache import save_vote_ledger
+
+        expected = self.generation_cfg.number_judge_attempts
+        while active := [conv for conv in conversations if conv.state == ConversationState.JUDGE_TURN]:
+            if not expected:
+                raise ValueError("Judge turn requested with zero configured attempts")
+            # Each vote is independently sampled. The isolated worker shares
+            # prompt tokenization across both draws; retry only ballots that failed parsing.
+            prompts = {conv: conv.get_conversation() for conv in active}
+            ballots = {conv: [] for conv in active}
+            for attempt in range(5):
+                requests = {}
+                for conv in active:
+                    missing = expected - len(ballots[conv])
+                    if missing:
+                        if isinstance(self.judge_model, IsolatedEngine):
+                            requests.setdefault(missing, []).append(conv)
+                        else:
+                            requests.setdefault(1, []).extend([conv] * missing)
+                if not requests:
+                    break
+                for n, pending in requests.items():
+                    params = copy(self.sampling_params_judge)
+                    params.n = n
+                    responses = self.judge_model.run_batch([prompts[c] for c in pending], params)
+                    for conv, response in zip(pending, responses, strict=True):
+                        if len(response.outputs) != n:
+                            raise RuntimeError(f"Expected {n} judge generations")
+                        for output in response.outputs:
+                            try:
+                                ballot = JudgeResponse(**parse_ballot(output.text))
+                            except ValueError:
+                                logger.warning("Invalid %s ballot on attempt %d", conv.judge_evaluation_type, attempt + 1)
+                                continue
+                            ballots[conv].append(ballot)
+            for conv in active:
+                conv.add_judge_decisions(ballots[conv])
+        if expected:
+            save_vote_ledger(conversations)
+
     def run_judges(self, conversations: List[Conversation]):
         """
         Given a list of Conversation objects in JUDGE_TURN, generate the next judge utterance
@@ -1106,72 +1097,7 @@ class Classroom:
         logger.info(("=" * 10) + "Running judges" + ("=" * 10))
         start_time = time.time()
 
-        num_attempts_required = self.generation_cfg.number_judge_attempts
-        max_rounds = 5
-        while any(
-            [
-                conversation.state == ConversationState.JUDGE_TURN
-                for conversation in conversations
-            ]
-        ):
-            logger.info(("=" * 15) + "Judges round" + ("=" * 15))
-            # Select conversations in judge turn.
-            conversations_to_process = [
-                conv
-                for conv in conversations
-                if conv.state == ConversationState.JUDGE_TURN
-            ]
-
-            # Dictionary to collect valid JudgeResponse objects per conversation.
-            valid_responses = {conv: [] for conv in conversations_to_process}
-
-            for _judge_round in range(max_rounds):
-                logger.info(
-                    ("=" * 10) + f"Judges inner round {_judge_round}" + ("=" * 10)
-                )
-                pending = []  # List of tuples: (conversation, message)
-                # For each conversation, schedule as many generations as are missing.
-                for conv in conversations_to_process:
-                    missing = num_attempts_required - len(valid_responses[conv])
-                    if missing > 0:
-                        for _ in range(missing):
-                            pending.append((conv, conv.get_conversation()))
-
-                if not pending:
-                    break  # All conversations have enough valid responses.
-                logger.info("Number of pending judge responses:" + str(len(pending)))
-
-                # Run a batch for all pending messages.
-                pending_messages = [msg for conv, msg in pending]
-                responses = self.judge_model.run_batch(
-                    pending_messages, self.sampling_params_judge
-                )
-
-                # Map each response back to its conversation.
-                for (conv, _), response in zip(pending, responses):
-                    for output in response.outputs:
-                        try:
-                            # We only take stuff that is between { and }
-                            out_text = output.text[
-                                output.text.find("{") : output.text.rfind("}") + 1
-                            ].replace("\\", "")
-                            decision = JudgeResponse(
-                                **json.loads(out_text, strict=False)
-                            )
-                            valid_responses[conv].append(decision)
-                        except Exception as e:
-                            continue
-
-            for conv in conversations_to_process:
-                while len(valid_responses[conv]) < num_attempts_required:
-                    logger.warning(
-                        "Judge decision ran out of attempts, adding default decision"
-                    )
-                    valid_responses[conv].append(
-                        JudgeResponse(reasoning="max turns exceeded", decision="OK")
-                    )
-                conv.add_judge_decisions(valid_responses[conv])
-
+        self._collect_judge_votes(conversations)
         self.judge_model.sleep()
         logger.info(f"Took {time.time() - start_time} seconds.")
 

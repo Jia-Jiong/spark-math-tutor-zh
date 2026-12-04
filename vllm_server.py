@@ -37,6 +37,7 @@ app = FastAPI()
 class ConversationSampleRequest(BaseModel):
     problems: List[str]
     answers: List[str]
+    languages: list[str | None] | None = None
     meta: dict = {}
     include_trajectory_ids: bool = False
 
@@ -54,9 +55,9 @@ def sample_conversations(request: ConversationSampleRequest):
     answers = request.answers
     meta = request.meta
     conversations = None
-    with lock, training_batch(classroom, problems, answers, meta) as batch_key:
+    with lock, training_batch(classroom, problems, answers, meta, request.languages) as batch_key:
         conversations = classroom.sample_conversations(
-            problems=problems, answers=answers, meta=meta
+            problems=problems, answers=answers, meta=meta, languages=request.languages
         )
 
         index = index_trajectories(batch_key or uuid4().hex, conversations)
