@@ -5,6 +5,7 @@ from pathlib import Path
 from statistics import mean
 
 from fullscreen.bank import digest
+from src.utils.classroom_turns import visible_turn
 
 from .bench_assets import SPEC
 from .bench_tasks import (
@@ -192,7 +193,7 @@ def score_math(bundle, out, assets):
     requests, pairs = {}, []
     for r in records:
         keys = []
-        for text in (r["reply"]["text"].strip(), r["ground_truth_response"]["text"]):
+        for text in (visible_turn(r["reply"]["text"]).strip(), r["ground_truth_response"]["text"]):
             msgs = formatter._format_conversation(r, text)
             key = fingerprint(msgs)
             requests[key] = {"id": key, "messages": msgs}
@@ -245,6 +246,7 @@ def grade_mr(header, rows, sha, out, backend, actor, model_id, workers):
         "temperature": 0,
         "max_tokens": 512,
         "histories": header["histories"],
+        "visible_turns": digest(Path(__file__).resolve().parents[1] / "src/utils/classroom_turns.py"),
         "generation": header["generation"],
     }
     jobs = [
@@ -257,7 +259,7 @@ def grade_mr(header, rows, sha, out, backend, actor, model_id, workers):
             "content": encode(
                 {
                     "conversation_history": r["history"],
-                    "candidate_tutor_reply": r["reply"]["text"],
+                    "candidate_tutor_reply": visible_turn(r["reply"]["text"]),
                 }
             ),
         }

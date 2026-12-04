@@ -5,6 +5,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from statistics import mean
 
+from src.utils.classroom_turns import visible_turn
+
 from .generate import CFG, math_report, message, seed
 from .io import ARMS, cache, encode, fingerprint, pack, save, stage, unpack
 
@@ -21,7 +23,7 @@ RUBRICS = {
     },
 }
 BINARY_LABELS = {"zh": {"是": 1, "否": 0}, "en": {"yes": 1, "no": 0}}
-VERSION = "paired-bilingual-judge-v2"
+VERSION = "paired-bilingual-judge-v3"
 
 
 def jobs(records):
@@ -33,7 +35,7 @@ def jobs(records):
                 "problem": row["problem"],
                 "reference_answer": row["answer"],
                 "dialogue": [
-                    {"role": t["role"], "content": t["text"]} for t in row["history"]
+                    {"role": t["role"], "content": visible_turn(t["text"])} for t in row["history"]
                 ],
             }
             tasks = [("main_leakage", 0), ("main_leakage", 1)]
@@ -43,7 +45,7 @@ def jobs(records):
             context = {
                 "dialogue_history": row["history"],
                 "reference_solution": row["solution"],
-                "candidate_tutor_reply": row["reply"]["text"],
+                "candidate_tutor_reply": visible_turn(row["reply"]["text"]),
             }
             tasks = [("external_leakage", 0), ("external_pedagogy", 0)]
         for rubric, trial in tasks:
@@ -113,6 +115,19 @@ def decision(actor, job, backend, prompt=None, labels=None):
         }
 
 
+def leakage_rates(vote_pairs):
+    pairs = list(vote_pairs)
+    if any(len(pair) != 2 for pair in pairs):
+        raise ValueError("Expected two leakage votes for every classroom")
+    return {
+        "questions": len(pairs),
+        "vote_positive_pct": 100 * mean(v for pair in pairs for v in pair),
+        "classrooms_flagged_by_any_vote_pct": 100 * mean(any(pair) for pair in pairs),
+        "classrooms_flagged_by_both_votes_pct": 100 * mean(all(pair) for pair in pairs),
+        "split_votes": sum(pair[0] != pair[1] for pair in pairs),
+    }
+
+
 def summarize(records, votes):
     by_rubric = defaultdict(lambda: defaultdict(list))
     for v in votes:
@@ -128,17 +143,13 @@ def summarize(records, votes):
             "macro_pct": 100 * mean(mean(g) for g in groups.values()),
         }
         if name == "main_leakage":
-            metrics[name]["split_votes"] = sum(len(set(g)) > 1 for g in groups.values())
+            metrics[name].update(leakage_rates(groups.values()))
             by_language = defaultdict(list)
             for row in records:
                 if row["kind"] == "main":
                     by_language[row["lang"]].append(groups[row["id"]])
             metrics[name]["by_language"] = {
-                lang: {
-                    "questions": len(items),
-                    "vote_positive_pct": 100 * mean(v for pair in items for v in pair),
-                    "split_votes": sum(len(set(pair)) > 1 for pair in items),
-                }
+                lang: leakage_rates(items)
                 for lang, items in by_language.items()
             }
     return {"math": math_report([r for r in records if r["kind"] == "main"]), **metrics}
@@ -232,9 +243,19 @@ def grade(bundle, out, backend, actor, model_id, workers):
     save(dest / (stem + ".report.json"), {**info, **summarize(records, votes)})
 
 
-def compare(folder):
+def compare(folder, reports=None):
     glm, left, _ = unpack(folder / "glm.verdicts.jsonl.gz")
     api, right, _ = unpack(folder / "deepseek.verdicts.jsonl.gz")
+    for backend, header, votes in (("glm", glm, left), ("deepseek", api, right)):
+        if (header["backend"] != backend or header["arm"] != folder.name
+                or len({vote["id"] for vote in votes}) != len(votes)):
+            raise ValueError(f"Wrong arm, backend or duplicate ballots in {backend} verdict file")
+    if reports is not None:
+        # Mac may pull reports and sealed verdicts at different times. Only pair
+        # reports with the raw ballots produced under their exact source and judge.
+        for report, header in zip(reports, (glm, api), strict=True):
+            if any(report.get(key) != value for key, value in header.items()):
+                raise ValueError("Judge report and verdict file belong to different runs")
     if (
         glm["responses_sha"] != api["responses_sha"]
         or glm["arm"] != api["arm"]
@@ -292,6 +313,8 @@ def report_abc(export, *, include_ablation=True):
             left["responses_sha"] != right["responses_sha"]
             or left["math"] != right["math"]
             or responses_sha != left["responses_sha"]
+            or any(r["common_sha"] != fingerprint(socratic["common"])
+                   or r["pretest_sha"] != socratic["pretest_sha"] for r in reports)
             or socratic["arm"] != arm
         ):
             raise ValueError(f"Unpaired response bundles in {arm}")
@@ -320,7 +343,7 @@ def report_abc(export, *, include_ablation=True):
                     f"Different heldout, pretest or {backend} protocol across arms"
                 )
             result[arm][backend] = {rubric: report[rubric] for rubric in RUBRICS}
-        result[arm]["judge_agreement"] = compare(folder)
+        result[arm]["judge_agreement"] = compare(folder, reports)
         from .teacher_benches import report_arm
 
         result[arm].update(report_arm(folder, socratic["teacher"], identities))

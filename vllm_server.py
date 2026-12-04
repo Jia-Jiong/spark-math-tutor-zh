@@ -62,9 +62,12 @@ def sample_conversations(request: ConversationSampleRequest):
 
         index = index_trajectories(batch_key or uuid4().hex, conversations)
         trajectory_index = index
+        batch_number = classroom.completed_batches
 
     if config.logging.wandb:
-        df_table = classroom.to_pd_latest()
+        import pandas as pd
+
+        df_table = pd.concat([c.to_pd() for c in conversations])
         rewards = [classroom.get_end_rm_reward(c) for c in conversations]
         df_table["end_rm_reward"] = rewards
         rewards = [classroom.get_thinking_reward(c) for c in conversations]
@@ -84,7 +87,7 @@ def sample_conversations(request: ConversationSampleRequest):
         df_table = df_table.astype(str)
         wandb.log(
             {
-                f"batch_{len(classroom.conversation_sets)}": wandb.Table(
+                f"batch_{batch_number}": wandb.Table(
                     dataframe=df_table
                 )
             }

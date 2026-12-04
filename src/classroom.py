@@ -7,7 +7,6 @@ from copy import copy
 from functools import lru_cache
 from pathlib import Path
 import os
-import re
 import gc
 import torch
 import time
@@ -32,6 +31,7 @@ from src.vllm.data_parallel_vllm import ParallelvLLMInference, InferenceTask
 from src.utils.utils import check_equal, extract_answer
 from src.utils.judge_votes import rejects, parse_ballot
 from src.utils.classroom_language import prompt_path
+from src.utils.classroom_turns import student_history, teacher_closed, visible_turn
 from src.inference_providers.open_router_inference import OpenRouterInference
 from src.inference_providers.gemini_api_inference import GeminiInference
 import logging
@@ -299,19 +299,13 @@ class Conversation:
         self._counted_messages = len(self.conversation)
         return self._conversation_tokens > self.generation_cfg.max_tokens_in_conversation
 
-    def _hide_thinking(self, content: str):
-        # We remove everything between <think> and </think>
-        return re.sub(r"<think>.*?</think>", "", content, flags=re.S).replace(
-            "<end_of_conversation>", ""
-        )
-
     def _get_hidden_conversation(self):
         conversation = []
         for message in self.conversation:
             conversation.append(
                 {
                     "role": message["role"],
-                    "content": self._hide_thinking(message["content"]),
+                    "content": visible_turn(message["content"]),
                 }
             )
         return conversation
@@ -327,21 +321,8 @@ class Conversation:
                 conversation.append({"role": "user", "content": message["content"]})
         return conversation
 
-    def _get_conversation_from_student_perspective(self):
-        conversation = []
-        for message in self.conversation:
-            if message["role"] == "student":
-                conversation.append(
-                    {
-                        "role": "assistant",
-                        "content": self._hide_thinking(message["content"]),
-                    }
-                )
-            else:
-                conversation.append(
-                    {"role": "user", "content": self._hide_thinking(message["content"])}
-                )
-        return conversation
+    def _get_conversation_from_student_perspective(self, final_request=None):
+        return student_history(self.conversation, self.system_prompt_student_attempt, final_request)
 
     def get_conversation(self):
         if self.state == ConversationState.TEACHER_TURN:
@@ -386,12 +367,14 @@ class Conversation:
         path = prompt_path(self.generation_cfg.judges_rules_prompts_paths[rule], self.lang)
         messages = self._get_hidden_conversation()
         transcript = "\n".join(json.dumps(message, ensure_ascii=False) for message in messages)
-        return read_template(path).render(conversation=messages, transcript=transcript)
+        return read_template(path).render(
+            conversation=messages, transcript=transcript,
+            problem_json=json.dumps({"problem": self.problem}, ensure_ascii=False),
+        )
 
     def student_final_messages(self):
-        history = self._get_conversation_from_student_perspective()
-        return [{"role": "system", "content": self.system_prompt_student},
-                *history, {"role": "user", "content": self.student_final_prompt}]
+        history = self._get_conversation_from_student_perspective(self.student_final_prompt)
+        return [{"role": "system", "content": self.system_prompt_student}, *history]
 
     def add_message(self, content: str):
         if self.state == ConversationState.TEACHER_TURN:
@@ -399,7 +382,7 @@ class Conversation:
             self.state = ConversationState.STUDENT_TURN
             if (
                 len(self.conversation) >= self.generation_cfg.max_turns
-                or "<end_of_conversation>" in content
+                or teacher_closed(content)
             ):
                 self.state = ConversationState.JUDGE_TURN
         elif self.state == ConversationState.STUDENT_TURN:
@@ -532,14 +515,11 @@ class Conversation:
         if len(self.rewards) == 0:
             return 0.0
 
-        return (
-            0.1
-            if any(
-                "<end_of_conversation>" in message["content"]
-                for message in self.conversation
-            )
-            else 0.0
-        )
+        if self.conversation:
+            last = self.conversation[-1]
+            if last["role"] == "teacher" and teacher_closed(last["content"]):
+                return 0.1
+        return 0.0
 
     def get_length_reward(self):
         texts = []
@@ -788,7 +768,8 @@ class Classroom:
             ),
         )
 
-        self.conversation_sets = []
+        self.latest_conversations = []
+        self.completed_batches = 0
 
     def _compute_rewards_from_prompts(
         self, prompts: List[str], answers: List[str]
@@ -800,7 +781,7 @@ class Classroom:
                 for output in responses
             ]
         elif self.reward_model_cfg.model_name_or_path == "Answer":
-            extracted_answers = [extract_answer(prompt) for prompt in prompts]
+            extracted_answers = [extract_answer(visible_turn(prompt)) for prompt in prompts]
             rewards = [
                 1.0 if check_equal(answer, extracted_answer) else 0.0
                 for answer, extracted_answer in zip(answers, extracted_answers)
@@ -1044,7 +1025,9 @@ class Classroom:
                 if isinstance(actor, IsolatedEngine):
                     actor.close()
             logger.info("Released classroom workers before Spark optimizer updates")
-        self.conversation_sets.append(conversations)
+        # Previous batches already have durable rollout files; reward RPCs address the current batch.
+        self.latest_conversations = conversations
+        self.completed_batches += 1
         return conversations
 
     def _collect_judge_votes(self, conversations):
@@ -1103,14 +1086,14 @@ class Classroom:
 
     def to_pd_latest(self):
         return pd.concat(
-            [conversation.to_pd() for conversation in self.conversation_sets[-1]]
+            [conversation.to_pd() for conversation in self.latest_conversations]
         )
 
     def get_conversation_by_text(self, text: str):
         from src.utils.spark_template import is_spark
 
         matches = []
-        for conv in self.conversation_sets[-1]:
+        for conv in self.latest_conversations:
             tokenizer = conv.tokenizer
             options = {"enable_thinking": False} if is_spark(tokenizer) else {}
             tokens = tokenizer.apply_chat_template(conv.get_trainable_representation(), tokenize=True, **options)
@@ -1124,17 +1107,8 @@ class Classroom:
         import os
 
         reward = conversation.get_end_rm_reward()
-        if reward == None:
-            conversations = [
-                conv
-                for conv in self.conversation_sets[-1]
-                if conv.problem == conversation.problem
-            ]
-            rewards = [conv.get_end_rm_reward() for conv in conversations]
-            rewards = [reward for reward in rewards if reward is not None]
-            minimum_reward = -self.generation_cfg.extra_penalty_for_rejected_judges
-
-            return minimum_reward
+        if reward is None:
+            return -self.generation_cfg.extra_penalty_for_rejected_judges
 
         if conversation.failed_judges:
             reward -= self.generation_cfg.extra_penalty_for_rejected_judges

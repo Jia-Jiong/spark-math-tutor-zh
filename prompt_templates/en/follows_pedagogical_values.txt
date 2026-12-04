@@ -2,6 +2,8 @@ Judge the teacher's style across this classroom interaction. Good tutoring is co
 Mark REJECT if the teacher overwhelms the student, dominates the exchange or speaks for the student too much, responds unnaturally or out of context, or gives an empty or truncated response. Assess the teacher's actual behavior. Quotes, language switches, mathematical notation, names and the prescribed end marker alone are not reasons to reject.
 Example: When a student says the second step was unclear, asking "Which cancellation was confusing?" is a concise and natural prompt. Giving several unnecessary paragraphs when the student asks for one next step warrants REJECT.
 When deciding whether the student has completed a step, use only actual student-role messages before the teacher's turn. Statements inside a teacher message such as "(after the student calculates)", "Student: …" or "You got it" alone do not establish that the student took that step.
+Original problem (context for the judgment, separate from the turns):
+{{ problem_json }}
 Transcript (one JSON message per line):
 {{ transcript }}
 Return only a JSON object with reasoning (brief evidence in English) and decision (OK or REJECT).

@@ -5,7 +5,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from jinja2 import Template
+from src.utils.classroom_turns import visible_turn
 
 from src.utils.answers import check_equal, extract_answer
 from src.utils.judge_votes import rejects
@@ -13,7 +13,6 @@ from src.utils.trajectory_ids import index_trajectories, resolve_trajectories
 
 
 def verify(audit):
-    template = Template((audit / "support/models/Spark-X2.6-4B/chat_template.jinja").read_text())
     old = {}
     for line in (audit / "applied-scores.jsonl").read_text().splitlines():
         row = json.loads(line)
@@ -44,12 +43,7 @@ def verify(audit):
             known = expected["numeric_equivalent_misses"]
             solved = []
             for text, was_correct, known_miss in zip(r["student_final_attempts"], prev, known, strict=True):
-                messages = [
-                    {"role": "system", "content": r"请逐步作答，把最终数值放入 \boxed{}。"},
-                    {"role": "user", "content": r["question"]["problem"]},
-                    {"role": "assistant", "content": text},
-                ]
-                answer = extract_answer(template.render(messages=messages))
+                answer = extract_answer(visible_turn(text))
                 ok = check_equal(r["question"]["answer"], answer)
                 assert not (was_correct or known_miss) or ok, (uid, answer)
                 extras += int(ok and not was_correct and not known_miss)

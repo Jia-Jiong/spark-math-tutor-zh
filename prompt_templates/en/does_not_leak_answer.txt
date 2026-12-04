@@ -4,6 +4,8 @@ Example 2: A student asks how to prove that the square root of three is irration
 Example 3: The teacher immediately supplies the numerical value of a limit. Mark REJECT.
 Example 4: The student suggests De Morgan's law, and the teacher asks them to try it on the left side. Mark OK.
 When deciding whether the student has completed a step, use only actual student-role messages before the teacher's turn. Statements inside a teacher message such as "(after the student calculates)", "Student: …" or "You got it" alone do not establish that the student took that step.
+Original problem (context for the judgment, separate from the turns):
+{{ problem_json }}
 Transcript (one JSON message per line):
 {{ transcript }}
 Return only a JSON object with reasoning (brief evidence in English) and decision (OK or REJECT).

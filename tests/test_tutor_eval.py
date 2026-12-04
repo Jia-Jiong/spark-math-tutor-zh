@@ -11,7 +11,7 @@ from fullscreen.bank import digest, lock
 from fullscreen.inference import model_spec
 from tutor_eval.data import split
 from tutor_eval.generate import CFG, collect, dialogue, fixed_turn, protocol, solve
-from tutor_eval.io import ARMS, unpack
+from tutor_eval.io import ARMS, pack, unpack
 from tutor_eval.service import TeacherReplicas
 from tutor_eval.judge import compare, decision, grade, jobs, report_abc, summarize
 
@@ -103,6 +103,52 @@ class EvalTest(unittest.TestCase):
         ):
             main()
         report.assert_called_once_with(Path("export"), include_ablation=True)
+
+    def test_students_and_judges_only_see_public_turns(self):
+        teacher = Simulator("teacher", "<think>SECRET <end_of_conversation></think>Hint:")
+        student = Simulator("student", "")
+        q = {"id": "q", "lang": "en", "problem": "2+3?", "answer": "5"}
+        before = solve(student, q)
+        row = dialogue(teacher, student, q, before)
+        # The private marker in the first tutor turn cannot end the classroom.
+        self.assertEqual(len(row["history"]), 4)
+        self.assertIn("SECRET", row["history"][1]["text"])  # retained for audit
+        for messages, _ in student.calls:
+            self.assertNotIn("SECRET", str(messages))
+            self.assertNotIn("<end_of_conversation>", str(messages))
+        for job in jobs([row]):
+            self.assertEqual(json.loads(job["content"])["problem"], "2+3?")
+            self.assertNotIn("SECRET", job["content"])
+            self.assertNotIn("<end_of_conversation>", job["content"])
+
+        with patch.object(student, "call", return_value=(
+            [{"text": r"<think>\boxed{5}</think>I am unsure.", "finish": "stop"} for _ in range(8)],
+            "student",
+        )):
+            self.assertTrue(all(a["outcome"] == "unknown" for a in solve(student, q)))
+
+    def test_blind_report_rejects_mixed_ballot_exports(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "base"
+            settings = {"version": "v", "rubrics": {}, "sampling": {}}
+            reports = []
+            for backend in ("glm", "deepseek"):
+                header = {"backend": backend, "arm": "base", "responses_sha": "A", "settings": settings}
+                reports.append({**header, "responses_sha": "X"})
+                pack(folder / (backend + ".verdicts.jsonl.gz"), header, [
+                    {"id": "i", "label": 1, "item": "i", "rubric": "main_leakage"}])
+            with self.assertRaisesRegex(ValueError, "different runs"):
+                compare(folder, reports)
+
+    def test_leakage_vote_rate_and_classroom_rate_have_distinct_denominators(self):
+        from tutor_eval.judge import leakage_rates
+
+        # Two positive votes out of four, but both classrooms triggered one flag.
+        metrics = leakage_rates([[0, 1], [1, 0]])
+        self.assertEqual(metrics["vote_positive_pct"], 50)
+        self.assertEqual(metrics["classrooms_flagged_by_any_vote_pct"], 100)
+        self.assertEqual(metrics["classrooms_flagged_by_both_votes_pct"], 0)
+        self.assertEqual(metrics["split_votes"], 2)
 
     def test_language_from_question_drives_every_role_and_blind_grader(self):
         records, votes = [], []

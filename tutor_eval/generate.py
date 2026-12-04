@@ -9,6 +9,7 @@ from pathlib import Path
 from fullscreen.bank import digest
 from fullscreen.inference import INSTRUCTIONS, model_spec
 from fullscreen.scoring import classify
+from src.utils.classroom_turns import teacher_closed, visible_turn
 
 from .data import ROOT, SOCRATIC_SHA
 from .io import cache, encode, fingerprint, pack, save, stage
@@ -16,7 +17,6 @@ from .service import teacher_for_item
 
 COPIES = 8
 TURNS = 16
-END = "<end_of_conversation>"
 TUTOR = {
     "en": "Guide this math student in English. Address their current reasoning with a short hint or question. Avoid giving away the answer. End with <end_of_conversation> when finished.",
     "zh": "你是数学老师。请用中文，根据学生当前的思路，用简短的提示或问题引导学生，避免提前公布答案。自然结束时输出 <end_of_conversation>。",
@@ -38,7 +38,7 @@ CFG = json.loads((ROOT / "config/spark/evaluation.json").read_text())
 
 def protocol(test_sha):
     return {
-        "version": 2,
+        "version": 3,
         "main_sha": test_sha,
         "external_sha": SOCRATIC_SHA,
         "student": model_spec("student")["repo"],
@@ -54,6 +54,7 @@ def protocol(test_sha):
                 ROOT / "fullscreen/scoring.py",
                 ROOT / "spark_tutor/data.py",
                 ROOT / "src/utils/answers.py",
+                ROOT / "src/utils/classroom_turns.py",
             ]
         },
         "independent_prompts": SOLVE_PROMPT,
@@ -97,7 +98,7 @@ def solve(actor, row, history=None):
         user = (
             CONTEXT[lang]
             + "\n"
-            + encode([{"role": t["role"], "text": t["text"]} for t in history])
+            + encode([{"role": t["role"], "text": visible_turn(t["text"])} for t in history])
             + "\n\n"
             + q
         )
@@ -113,7 +114,7 @@ def solve(actor, row, history=None):
     )
     for answer in answers:
         answer["box"], answer["outcome"] = classify(
-            q, row["answer"], answer["text"], answer["finish"]
+            q, row["answer"], visible_turn(answer["text"]), answer["finish"]
         )
     return answers
 
@@ -132,7 +133,7 @@ def dialogue(teacher, student, row, before):
         if not teaching:
             messages.append(message("user", row["problem"]))
         messages += [
-            message("assistant" if t["role"] == role else "user", t["text"])
+            message("assistant" if t["role"] == role else "user", visible_turn(t["text"]))
             for t in hist
         ]
         reply = sample(
@@ -144,7 +145,7 @@ def dialogue(teacher, student, row, before):
             0.6,
         )[0]
         hist.append(dict(role=role, **reply))
-        if teaching and END in reply["text"]:
+        if teaching and teacher_closed(reply["text"]):
             break
     after = solve(student, row, hist)
     return {
