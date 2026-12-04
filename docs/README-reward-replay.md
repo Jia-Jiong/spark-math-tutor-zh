@@ -49,6 +49,18 @@ uv pip install --python "$run/judge-env/bin/python" --torch-backend auto 'vllm>=
 
 旧四卡稳定基线取连续两个采样批起点之间的墙钟时间，只保留其中完成两步优化且全程现场采样的 19 批，中位数 **24 分 58 秒**。新版 SwanLab 在 `Jia-Jiong/TutorSpark` 下记录 `classroom/fresh_batch_seconds`，以及单列的 `classroom/post_answers_seconds` 和 `classroom/judge_seconds`。第一项在下一批开始时上报。不含缓存重播、失败重试或最后一批的尾部等待。尚无新版四卡训练的端到端实测。
 
+这 19 批对应每卡 5,709 个约五秒一次的整卡采样。下表按阶段将四卡分别取平均，显存列为该阶段全部采样中占用最高的一张卡。显存包含同卡上的训练与推理进程。
+
+| 旧 C 阶段 | GPU 0 / 1 / 2 / 3 平均利用率 | 整卡显存最高采样值 |
+| --- | --- | --- |
+| Spark 教师发言 | 31% / 30% / 28% / 27% | 23.36 GiB |
+| Qwen 学生课后八答 | 38% / 96% / 92% / 97% | 19.20 GiB |
+| 课堂返回至完成两次参数更新 | 93% / 91% / 91% / 91% | 22.14 GiB |
+
+新版在教师读取长对话时，每层只展开一次分组注意力的键和值，由所有查询分块复用。原生分片教师在模型源码与核验过的旋转位置编码实现一致时，还会在各设备保留固定的逆频率，随后每个位置继续按原算法计算正弦与余弦。两项均保留现有微批大小。课后八答完成后，学生直接释放设备给裁判，已休眠且没有待答题目的副本保持休眠。
+
+新版 SwanLab 在 `gpu/memory_used_0_mib` 至 `gpu/memory_used_3_mib` 显示每张分配卡的物理显存采样，与各卡利用率共享时间轴。每步另记录 `optimizer/peak_allocated_max_mib` 和 `optimizer/peak_reserved_max_mib`，分别取四个训练进程中最大的 PyTorch 分配与预留峰值。后两条只统计训练进程的 PyTorch 显存。旧 C 的云端系统显存只覆盖启动期，该表取自正式服务器归档的四卡 CSV 和阶段日志。
+
 C 的每个已记录批次将有序课堂 ID、实际师生缓存文件清单和整批训练输入 token 的校验值关联到更新步。B 核对来源后才更新。B 学到的是 C 固定课堂上的无裁判惩罚策略；量化独立在线 GRPO 去掉裁判后的效果，需要额外的在线实验。
 
 若默认的双语目录已有之前版本的结果，新实验可用同层 `formal-cab-bilingual-v2-audit1/code`。沿用已有裁判环境时，在启动前把 `SPARK_TRAIN_JUDGE_PYTHON` 指向其 Python。程序会检查运行目录的训练及评测指纹。拉回非默认目录时，把对应的 `tutor-evaluation` 路径作为 `scripts/pull_tutor_eval.sh` 的第三个参数。

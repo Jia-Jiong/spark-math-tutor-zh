@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import time
 
+
 def records(checkpoint_dir, after):
     history = {}
     for path in sorted((checkpoint_dir / "curve").glob("*.json")):
@@ -43,6 +44,7 @@ class ClassroomLog:
         self.batch_start = None
         self.used_cache = False
         self.updates = set()
+        self.step_peaks = {}
 
     def read(self):
         if not self.path.exists():
@@ -59,6 +61,7 @@ class ClassroomLog:
                     self.selected = start[1] == self.arm
                     self.role = None
                     self.batch_start = None
+                    self.step_peaks.clear()
                     if self.selected:
                         self.active_from = datetime.fromisoformat(text.split()[0]).timestamp()
                         if self.first_start is None:
@@ -78,6 +81,20 @@ class ClassroomLog:
                     self.used_cache = True
                 if update := re.search(r"Spark optimizer step=(\d+) engine_step=\d+ rank=0 overflow=False", text):
                     self.updates.add(int(update[1]))
+                if self.path.stem == "four" and "peak_allocated_MiB=" in text:
+                    peak = re.search(
+                        r"Spark optimizer step=(\d+) engine_step=\d+ rank=([0-3]) overflow=\S+ "
+                        r"peak_allocated_MiB=(\d+) peak_reserved_MiB=(\d+)", text)
+                    if peak:
+                        step, rank, allocated, reserved = map(int, peak.groups())
+                        peaks = self.step_peaks.setdefault(step, {})
+                        peaks[rank] = (allocated, reserved)
+                        if len(peaks) == 4:
+                            yield step, {
+                                "optimizer/peak_allocated_max_mib": max(a for a, _ in peaks.values()),
+                                "optimizer/peak_reserved_max_mib": max(r for _, r in peaks.values()),
+                            }
+                            del self.step_peaks[step]
                 turn = re.search(r"Executing turn (\d+): (Teacher|Student)", text)
                 if turn:
                     self.role = turn[2].lower()
@@ -130,12 +147,21 @@ def latest_gpus(log):
             continue
         try:
             timestamp = datetime.strptime(row[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
-            batch.append(float(row[2]))
+            utilization, used_mib = float(row[2]), float(row[3])
+            if not (0 <= utilization <= 100 and math.isfinite(used_mib) and used_mib >= 0):
+                raise ValueError("Invalid GPU counters")
+            if batch and not 0 <= timestamp - batch[0][0] < 5:
+                batch = []
+                continue
+            batch.append((timestamp, utilization, used_mib))
         except ValueError:
             batch = []
             continue
-        if len(batch) == count and timestamp >= log.active_from and time.time() - timestamp < 30:
-            latest = (timestamp, batch.copy())
+        if len(batch) == count and batch[0][0] >= log.active_from and 0 <= time.time() - timestamp < 30:
+            metrics = {f"gpu/util_{i}_pct": util for i, (_, util, _) in enumerate(batch)}
+            metrics.update({f"gpu/memory_used_{i}_mib": used for i, (_, _, used) in enumerate(batch)})
+            metrics["gpu/allocated_mean_pct"] = sum(util for _, util, _ in batch) / count
+            latest = (timestamp, metrics)
     return latest
 
 
@@ -182,16 +208,17 @@ def main():
     turns = dict.fromkeys(("teacher", "student", "post_answers", "judge", "batch"), 0)
     while True:
         for log in logs:
-            for role, metrics in log.read():
-                turns[role] += 1
-                run.log(metrics, step=turns[role])
+            for series, metrics in log.read():
+                if isinstance(series, int):
+                    run.log(metrics, step=series)
+                else:
+                    turns[series] += 1
+                    run.log(metrics, step=turns[series])
         first = min((log.first_start for log in logs if log.first_start is not None), default=None)
         for log in logs:
             sample = latest_gpus(log)
             if sample and sample[0] > last_gpu_time and first is not None:
-                last_gpu_time, percents = sample
-                metrics = {f"gpu/util_{i}_pct": val for i, val in enumerate(percents)}
-                metrics["gpu/allocated_mean_pct"] = sum(percents) / len(percents)
+                last_gpu_time, metrics = sample
                 run.log(metrics, step=int(last_gpu_time - first))
         for step, row in sorted(records(ckpt, last).items()):
             metrics = {k: v for k, v in row.items()

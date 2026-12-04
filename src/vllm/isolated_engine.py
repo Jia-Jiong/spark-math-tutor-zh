@@ -2,6 +2,7 @@
 
 import atexit
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -107,6 +108,18 @@ class IsolatedEngine:
             proc.stdout.close()
         self.processes = []
         self.current = None
+
+    @contextmanager
+    def final_generation(self):
+        """Keep this actor awake through its last requests, then release all of its devices."""
+        # Classroom inference owns this engine exclusively until it hands the GPUs to the next actor.
+        previous = self.sleep_after_batch
+        self.sleep_after_batch = False
+        try:
+            yield
+        finally:
+            self.sleep_after_batch = previous
+            self.close()
 
     @staticmethod
     def request(proc, data):
@@ -305,7 +318,7 @@ def worker():
                     engine.sleep()
                 print(json.dumps([[o["text"] for o in g] for g in groups], ensure_ascii=False), file=replies, flush=True)
                 continue
-            if sleeping:
+            if sleeping and req["messages"]:
                 llm.wake_up()
                 sleeping = False
             prompts = [
@@ -322,7 +335,7 @@ def worker():
                 params = SamplingParams(**req["params"])
             outputs = llm.generate(prompts, params, use_tqdm=False) if prompts else []
             result = [[c.text for c in output.outputs] for output in outputs]
-            if req["sleep_after"]:
+            if req["sleep_after"] and not sleeping:
                 llm.sleep(level=1)
                 sleeping = True
         elif req["op"] == "sleep":

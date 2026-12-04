@@ -911,8 +911,8 @@ class Classroom:
                 and self.generation_cfg.number_judge_attempts and isinstance(self.student_model, IsolatedEngine)):
             if any(conv.state != ConversationState.JUDGE_TURN for conv in conversations):
                 raise RuntimeError("Expected completed classrooms before collecting their final answers")
-            early_solutions = self._sample_final_answers(conversations)
-            self.student_model.close()
+            with self.student_model.final_generation():
+                early_solutions = self._sample_final_answers(conversations)
         else:
             self.student_model.sleep()
 
@@ -920,11 +920,11 @@ class Classroom:
         logger.info(("=" * 10) + "Running judges" + ("=" * 10))
         start_time = time.time()
 
-        self._collect_judge_votes(conversations)
-
         if release_finished and isinstance(self.judge_model, IsolatedEngine):
-            self.judge_model.close()
+            with self.judge_model.final_generation():
+                self._collect_judge_votes(conversations)
         else:
+            self._collect_judge_votes(conversations)
             self.judge_model.sleep()
         logger.info(f"Took {time.time() - start_time} seconds.")
 
