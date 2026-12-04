@@ -11,7 +11,7 @@ MAX_RETRIES = 2
 
 
 def position(run, code):
-    for arm in ("spark_tutorrl", "spark_grpo_zero", "base"):
+    for arm in ("spark_tutorrl", "base"):
         if (run / (arm + ".finished")).exists():
             continue
         root = code / "checkpoints" / arm

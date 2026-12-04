@@ -70,6 +70,7 @@ def main():
     paired.add_argument("folder", type=Path)
     table = sub.add_parser("report")
     table.add_argument("export", type=Path)
+    table.add_argument("--include-ablation", action="store_true", help="Also report the optional zero-penalty arm")
     args = parser.parse_args()
     if args.action == "prepare-benchmarks":
         from .bench_assets import prepare as fetch
@@ -84,7 +85,7 @@ def main():
         score_math(args.bundle, args.out, prepared(args.assets))
         return
     if args.action == "report":
-        print(json.dumps(report_abc(args.export), ensure_ascii=False, indent=2))
+        print(json.dumps(report_abc(args.export, include_ablation=args.include_ablation), ensure_ascii=False, indent=2))
         return
     if args.action == "compare":
         print(json.dumps(compare(args.folder), indent=2))

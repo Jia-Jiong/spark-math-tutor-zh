@@ -245,16 +245,17 @@ def compare(folder):
     return stats
 
 
-def report_abc(export):
+def report_abc(export, *, include_ablation=True):
     """Refuse to rank experiments with different students, pretests, or judges."""
     result = {}
     identities = {}
+    arms = ARMS if include_ablation else ("base", "spark_tutorrl")
     english = any(
         (export / a / f).exists()
-        for a in ARMS
+        for a in arms
         for f in ("mrbench.jsonl.gz", "teacher-benchmarks.plan.json")
     )
-    for arm in ARMS:
+    for arm in arms:
         folder = export / arm
         reports = [
             json.loads((folder / (j + ".report.json")).read_text())
@@ -272,7 +273,7 @@ def report_abc(export):
             or left["external_pedagogy"]["labels"] != 3428
         ):
             raise ValueError(
-                "A formal ABC comparison requires the full main and external test sets"
+                "A formal comparison requires the full main and external test sets"
             )
         result[arm] = {"math": left["math"]}
         for backend, report in zip(("glm", "deepseek"), reports):
@@ -293,5 +294,5 @@ def report_abc(export):
 
             tutor = unpack(folder / "socraticmath.jsonl.gz")[0]["teacher"]
             result[arm].update(report_arm(folder, tutor, identities))
-    save(export / "abc-report.json", result)
+    save(export / ("abc-report.json" if include_ablation else "ac-report.json"), result)
     return result

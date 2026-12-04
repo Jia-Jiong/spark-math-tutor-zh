@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the complete C/B/A queue on the fixed physical allocation 0,1,2,3.
+# Run the formal C/A queue on the fixed physical allocation 0,1,2,3.
 set -euo pipefail
 root=${SCREEN_ROOT:-/data/gaosunxiang/luobo_spark}
 run="$root/formal-cba"
@@ -43,13 +43,11 @@ EOF
     # This host stores its existing SwanLab login under the luobo Conda prefix.
     source "$HOME/miniconda3/etc/profile.d/conda.sh"
     conda activate luobo
-    for arm in spark_tutorrl spark_grpo_zero; do
-      unit=spark-cba-curve-$arm
-      if ! systemctl --user is-active --quiet "$unit.service"; then
-        systemd-run --user --unit="$unit" --collect --setenv="SWANLAB_ROOT=${SWANLAB_ROOT:-$HOME}" --property=Restart=on-failure --property=RestartSec=60s \
-          "$HOME/miniconda3/envs/luobo/bin/python" -u "$code/scripts/swanlab_curve.py" "$arm"
-      fi
-    done ;;
+    unit=spark-cba-curve-spark_tutorrl
+    if ! systemctl --user is-active --quiet "$unit.service"; then
+      systemd-run --user --unit="$unit" --collect --setenv="SWANLAB_ROOT=${SWANLAB_ROOT:-$HOME}" --property=Restart=on-failure --property=RestartSec=60s \
+        "$HOME/miniconda3/envs/luobo/bin/python" -u "$code/scripts/swanlab_curve.py" "spark_tutorrl"
+    fi ;;
   four)
     phase=four
     exec >>"$run/logs/$phase.log" 2>&1
@@ -82,7 +80,7 @@ EOF
       --format=csv,noheader,nounits -l 5 8>&- >>"$run/logs/gpu-$phase-5s.csv" &
     monitor_pid=$!
     trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
-    for arm in spark_tutorrl spark_grpo_zero base; do
+    for arm in spark_tutorrl base; do
       [[ ! -e "$run/$arm.finished" ]] || continue
       echo "$(date -Is) $phase START $arm training=$CUDA_VISIBLE_DEVICES classroom=$SPARK_CLASSROOM_GPUS"
       bash scripts/run_evaluated_arm.sh "$arm"

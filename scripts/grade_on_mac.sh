@@ -16,13 +16,14 @@ if [[ -z "$tutor_key" ]]; then
     : "${tutor_key:?API Key 为空}"
 fi
 python=${EVAL_PYTHON:-python3}
+arms=(base spark_tutorrl)
 finished=" "
 while true; do
     if ! scripts/pull_tutor_eval.sh "$host" "$out" "$remote"; then
         echo 'Server export unavailable; scoring available local bundles and retrying later' >&2
     fi
     ready=0
-    for arm in base spark_grpo_zero spark_tutorrl; do
+    for arm in "${arms[@]}"; do
         folder="$out/export/$arm"
         if [[ -f "$folder/mrbench.jsonl.gz" && "$finished" != *" $arm-mr "* ]]; then
             if [[ ! -f "$folder/mrbench.deepseek.report.json" || ! -f "$folder/mrbench.deepseek.verdicts.jsonl.gz" ]]; then
@@ -48,7 +49,7 @@ while true; do
             fi
         fi
     done
-    if [[ $ready -eq 3 ]]; then
+    if [[ $ready -eq ${#arms[@]} ]]; then
         exec "$python" -m tutor_eval report "$out/export"
     fi
     sleep 60
