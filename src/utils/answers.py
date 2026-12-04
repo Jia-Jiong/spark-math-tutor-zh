@@ -1,14 +1,32 @@
-"""TutorRL answer matching, shared with the offline Chinese difficulty filter."""
+"""Exact scalar training rewards and the frozen pilot screening comparator."""
+
+from spark_tutor.data import scalar
+
+
+def literal_match(left, right):
+    """The original 64-attempt pilot stores counts under this matching rule."""
+    return str(left).strip().lower() == str(right).strip().lower()
+
+
+def _rational(text):
+    # NFKC can flatten unsupported superscripts such as 2² into the integer 22.
+    text = text.replace("−", "-")
+    if len(text) > 512 or not text.isascii():
+        return None
+    return scalar(text)
+
 
 def check_equal(given_answer, real_answer):
-    try:
-        if str(given_answer).strip().lower() == str(real_answer).strip().lower():
-            return True
+    if given_answer is None or real_answer is None:
         return False
-        # This below sometimes gives errors.
-        # return verify(parse(str(real_answer)), parse(str(given_answer)))
-    except Exception as e:
+    left, right = (str(x).strip() for x in (given_answer, real_answer))
+    if not left or not right:
         return False
+    if left.lower() == right.lower():
+        return True
+
+    value = _rational(left)
+    return value is not None and value == _rational(right)
 
 
 def extract_answer(solution):

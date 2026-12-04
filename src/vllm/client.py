@@ -26,18 +26,21 @@ def sample_conversations(
         actual_problems.extend([problem] * num_samples_per_problem)
     answers = [str(answer) for answer in answers]
     response = requests.post(
-        server_url, json={"problems": actual_problems, "meta": meta, "answers": answers}
+        server_url, json={"problems": actual_problems, "meta": meta, "answers": answers, "include_trajectory_ids": True}
     )
     response.raise_for_status()
 
     response_list = response.json()
-    results: list[str] = [item for item in response_list]
+    ids = [item["trajectory_id"] for item in response_list]
+    if len(ids) != len(actual_problems) or len(set(ids)) != len(ids):
+        raise ValueError("Incomplete or duplicate classroom trajectory IDs")
+    results = [item["messages"] for item in response_list]
 
     template_args = {"enable_thinking": False} if is_spark(tokenizer) else {}
     request_outputs = []
     for i in range(0, len(results)):
         request_output = RequestOutput(
-            request_id="",
+            request_id=ids[i],
             prompt="",
             outputs=[
                 CompletionOutput(
@@ -57,56 +60,50 @@ def sample_conversations(
     return request_outputs
 
 
+def _fetch_rewards(endpoint, conversations, server_port, trajectory_ids):
+    if trajectory_ids is None:
+        payload = {"conversations": conversations}
+    else:
+        payload = {"trajectory_ids": trajectory_ids}
+    response = requests.post(f"http://localhost:{server_port}/{endpoint}", json=payload)
+    response.raise_for_status()
+    rewards = response.json()
+    expected = len(conversations if trajectory_ids is None else trajectory_ids)
+    if len(rewards) != expected:
+        raise ValueError(f"{endpoint} returned {len(rewards)} rewards for {expected} trajectories")
+    return rewards
+
+
 def get_end_rm_reward(
     conversations: List[str],
     server_port: int = 8000,
+    trajectory_ids: List[str] | None = None,
 ) -> List[float]:
-    server_url = f"http://localhost:{server_port}/get_end_rm_reward"
-
-    response = requests.post(server_url, json={"conversations": conversations})
-    response.raise_for_status()
-
-    rewards = response.json()
-    return rewards
+    return _fetch_rewards("get_end_rm_reward", conversations, server_port, trajectory_ids)
 
 
 def get_thinking_reward(
     conversations: List[str],
     server_port: int = 8000,
+    trajectory_ids: List[str] | None = None,
 ) -> List[float]:
-    server_url = f"http://localhost:{server_port}/get_thinking_reward"
-
-    response = requests.post(server_url, json={"conversations": conversations})
-    response.raise_for_status()
-
-    rewards = response.json()
-    return rewards
+    return _fetch_rewards("get_thinking_reward", conversations, server_port, trajectory_ids)
 
 
 def get_end_of_conversation_reward(
     conversations: List[str],
     server_port: int = 8000,
+    trajectory_ids: List[str] | None = None,
 ) -> List[float]:
-    server_url = f"http://localhost:{server_port}/get_end_of_conversation_reward"
-
-    response = requests.post(server_url, json={"conversations": conversations})
-    response.raise_for_status()
-
-    rewards = response.json()
-    return rewards
+    return _fetch_rewards("get_end_of_conversation_reward", conversations, server_port, trajectory_ids)
 
 
 def get_length_reward(
     conversations: List[str],
     server_port: int = 8000,
+    trajectory_ids: List[str] | None = None,
 ) -> List[float]:
-    server_url = f"http://localhost:{server_port}/get_length_reward"
-
-    response = requests.post(server_url, json={"conversations": conversations})
-    response.raise_for_status()
-
-    rewards = response.json()
-    return rewards
+    return _fetch_rewards("get_length_reward", conversations, server_port, trajectory_ids)
 
 
 ####################################################################################################

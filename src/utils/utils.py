@@ -121,14 +121,18 @@ from src.vllm.client import (
 
 def construct_end_rm_reward_func(server_port: 8000):
     def end_rm_reward_func(completions, **kwargs):
-        return get_end_rm_reward(conversations=completions, server_port=server_port)
+        return get_end_rm_reward(
+            conversations=completions, server_port=server_port, trajectory_ids=kwargs.get("trajectory_ids")
+        )
 
     return end_rm_reward_func
 
 
 def construct_thinking_reward_func(server_port: 8000):
     def thinking_reward_func(completions, **kwargs):
-        return get_thinking_reward(conversations=completions, server_port=server_port)
+        return get_thinking_reward(
+            conversations=completions, server_port=server_port, trajectory_ids=kwargs.get("trajectory_ids")
+        )
 
     return thinking_reward_func
 
@@ -136,7 +140,7 @@ def construct_thinking_reward_func(server_port: 8000):
 def construct_end_of_conversation_reward_func(server_port: 8000):
     def end_of_conversation_reward_func(completions, **kwargs):
         return get_end_of_conversation_reward(
-            conversations=completions, server_port=server_port
+            conversations=completions, server_port=server_port, trajectory_ids=kwargs.get("trajectory_ids")
         )
 
     return end_of_conversation_reward_func
@@ -144,7 +148,9 @@ def construct_end_of_conversation_reward_func(server_port: 8000):
 
 def construct_length_reward_func(server_port: 8000):
     def length_reward_func(completions, **kwargs):
-        return get_length_reward(conversations=completions, server_port=server_port)
+        return get_length_reward(
+            conversations=completions, server_port=server_port, trajectory_ids=kwargs.get("trajectory_ids")
+        )
 
     return length_reward_func
 

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from src.utils.answers import check_equal, extract_answer
 from src.utils.spark_template import teacher_mask
+from src.utils.trajectory_ids import index_trajectories, resolve_trajectories
 from tutorrl_zh_eval import BANK_NAME, CONFIG, file_hash, main, report, run
 
 
@@ -29,11 +30,25 @@ class TutorRLChineseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             teacher_mask([1, 5, 7, 0], [1, 2, 3], 1, 0)
 
-    def test_upstream_boxed_format(self):
+    def test_reward_lookup_is_scoped_to_batch_and_trajectory(self):
+        rows = [dict(text="相同的指导", reward=score) for score in (0, 1)]
+        index = index_trajectories("batch-1", rows)
+        ids = ["batch-1:1", "batch-1:0", "batch-1:1"]
+        self.assertEqual([r["reward"] for r in resolve_trajectories(index, ids)], [1, 0, 1])
+        with self.assertRaises(KeyError):
+            resolve_trajectories(index_trajectories("batch-2", rows), ids)
+
+    def test_exact_boxed_numbers(self):
         self.assertTrue(
             check_equal(extract_answer(r"先得 \boxed{3}，最后 \boxed{1/2}"), "1/2")
         )
-        self.assertFalse(check_equal(extract_answer(r"\boxed{\frac{1}{2}}"), "1/2"))
+        self.assertTrue(check_equal(extract_answer(r"\boxed{\frac{1}{2}}"), "1/2"))
+        self.assertTrue(check_equal("1193/1250", "0.9544"))
+        self.assertTrue(check_equal(r"-\tfrac{1}{4}", "-.25"))
+        for bad in ("0.954", "1/0", "0.9544元", "", None):
+            self.assertFalse(check_equal("1193/1250", bad))
+        self.assertFalse(check_equal("1/3", "0.3333333333333333"))
+        self.assertFalse(check_equal("2²", "22"))
 
     def test_cli_routes_both_rubrics_to_one_judge(self):
         cfg = json.loads(CONFIG.read_text())

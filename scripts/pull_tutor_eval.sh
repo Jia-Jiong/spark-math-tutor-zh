@@ -12,3 +12,12 @@ rsync -rt --partial-dir=.rsync-partial --include='*/' --include='main.jsonl.gz' 
 # Import an MRBench API run performed on the server without replacing any Mac verdict.
 rsync -rt --ignore-existing --partial-dir=.rsync-partial --include='*/' --include='mrbench.deepseek.*' --exclude='*' \
   "$host:${remote_dir%/}/export/" "$local_dir/export/"
+
+# The B export is produced last. Show the follow-up once all three evaluations exist.
+report_dir=$(cd "$(dirname "$0")/../docs" && pwd -P)
+for arm in spark_tutorrl base spark_grpo_zero; do
+  for report in glm.report.json mrbench.glm.report.json mathtutorbench.report.json; do
+    [[ -s "$local_dir/export/$arm/$report" ]] || exit 0
+  done
+done
+printf '\nCAB 三组评测已收齐。请阅读教师奖励改进 README：\n%s\n' "$report_dir/README-reward-replay.md"

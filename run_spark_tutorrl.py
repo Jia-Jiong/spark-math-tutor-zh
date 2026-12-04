@@ -143,9 +143,13 @@ def main():
             env[key] = snapshot_download(
                 model, revision=revisions[model], local_files_only=True
             )
-    with socket.socket() as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", 8005))
+    offline = env.get("SPARK_OFFLINE_C_ARCHIVE")
+    if offline and (args.arm != "spark_grpo_zero" or args.smoke):
+        parser.error("Classroom replay is only available for formal B")
+    if not offline:
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", 8005))
     common = ["--config-name", args.arm]
     if args.smoke:
         common.extend(
@@ -160,21 +164,23 @@ def main():
         options = [opt for opt in env.get("PYTORCH_CUDA_ALLOC_CONF", "").split(",")
                    if opt and not opt.startswith("expandable_segments:")]
         env["PYTORCH_CUDA_ALLOC_CONF"] = ",".join([*options, "expandable_segments:True"])
-    server = subprocess.Popen(
-        [sys.executable, "vllm_server.py", *common], start_new_session=True, env=classroom_env
-    )
+    server = None
     try:
-        deadline = time.monotonic() + 600
-        while time.monotonic() < deadline:
-            if server.poll() is not None:
-                raise RuntimeError(f"Classroom server exited with {server.returncode}")
-            try:
-                with urlopen("http://localhost:8005/docs", timeout=2):
-                    break
-            except (OSError, URLError):
-                time.sleep(2)
-        else:
-            raise TimeoutError("Classroom server did not start within ten minutes")
+        if not offline:
+            server = subprocess.Popen(
+                [sys.executable, "vllm_server.py", *common], start_new_session=True, env=classroom_env
+            )
+            deadline = time.monotonic() + 600
+            while time.monotonic() < deadline:
+                if server.poll() is not None:
+                    raise RuntimeError(f"Classroom server exited with {server.returncode}")
+                try:
+                    with urlopen("http://localhost:8005/docs", timeout=2):
+                        break
+                except (OSError, URLError):
+                    time.sleep(2)
+            else:
+                raise TimeoutError("Classroom server did not start within ten minutes")
         subprocess.run(
             [
                 sys.executable, "-m", "accelerate.commands.launch",
@@ -187,11 +193,12 @@ def main():
             env=env,
         )
     finally:
-        try:
-            os.killpg(server.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        server.wait()
+        if server is not None:
+            try:
+                os.killpg(server.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            server.wait()
         if smoke_data:
             smoke_data.cleanup()
 

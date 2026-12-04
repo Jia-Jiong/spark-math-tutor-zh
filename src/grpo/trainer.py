@@ -846,6 +846,7 @@ class ClassroomGRPOTrainer(Trainer):
         # vLLM Classroom generation
         # ############################################################################################################
 
+        offline = os.environ.get("SPARK_OFFLINE_C_ARCHIVE")
         state_dict = None
         meta_info = None
         meta_info_shared = {}
@@ -869,7 +870,7 @@ class ClassroomGRPOTrainer(Trainer):
         self.accelerator.wait_for_everyone()
         # We also sometimes save the model every self.args.save_policy_to_disk_every_n_steps steps.
         # We do this to avoid a bug with vllm when changing weights at tensor parallel=4.
-        if self.state.global_step % self.args.save_policy_to_disk_every_n_steps == 0:
+        if not offline and self.state.global_step % self.args.save_policy_to_disk_every_n_steps == 0:
             logger.info(f"Saving the model to {self.args.output_dir}")
             self._save_only_model(
                 os.path.join(
@@ -915,14 +916,21 @@ class ClassroomGRPOTrainer(Trainer):
                 f"Generating completions for {len(ordered_set_of_prompts)} unique problems, with {self.num_generations} generations each and answers {real_answers}"
             )
 
-            all_outputs: list[RequestOutput] = sample_conversations(
-                ordered_set_of_prompts,
-                answers=real_answers,
-                meta=meta_info_shared,
-                server_port=self.server_port,
-                num_samples_per_problem=self.num_generations,
-                tokenizer=self.tokenizer,
-            )
+            if offline:
+                from src.grpo.offline_classroom import replay_batch
+                all_outputs = replay_batch(
+                    offline, self.state.global_step, all_prompts_text, real_answers,
+                    self.replay_generation, self.tokenizer, self.replay_split,
+                )
+            else:
+                all_outputs: list[RequestOutput] = sample_conversations(
+                    ordered_set_of_prompts,
+                    answers=real_answers,
+                    meta=meta_info_shared,
+                    server_port=self.server_port,
+                    num_samples_per_problem=self.num_generations,
+                    tokenizer=self.tokenizer,
+                )
             logger.info(f"Generated completions for {len(all_outputs)} prompts")
 
             if self.use_experimental_shared_memory:
@@ -1050,14 +1058,17 @@ class ClassroomGRPOTrainer(Trainer):
         rewards_per_func = torch.zeros(
             len(prompts), len(self.reward_funcs), device=device
         )
-        if self.num_nodes == 1:
+        if offline:
+            rewards_per_func = torch.tensor([row.replay_rewards for row in outputs],
+                                            dtype=torch.float32, device=device)
+        elif self.num_nodes == 1:
             for i, reward_func in enumerate(self.reward_funcs):
                 keys = [key for key in inputs[0] if key not in ["prompt", "completion"]]
                 reward_kwargs = {
                     key: [example[key] for example in inputs] for key in keys
                 }
                 output_reward_func = reward_func(
-                    prompts=prompts, completions=completions, **reward_kwargs
+                    prompts=prompts, completions=completions, trajectory_ids=[row.request_id for row in outputs], **reward_kwargs
                 )
                 rewards_per_func[:, i] = torch.tensor(
                     output_reward_func, dtype=torch.float32, device=device
@@ -1097,6 +1108,7 @@ class ClassroomGRPOTrainer(Trainer):
                     output_reward_func = reward_func(
                         prompts=all_prompts[start_slice:end_slice],
                         completions=all_completions_text[start_slice:end_slice],
+                        trajectory_ids=[row.request_id for row in all_outputs[start_slice:end_slice]],
                         **reward_kwargs,
                     )
                     rewards_per_func[:, i] = torch.tensor(

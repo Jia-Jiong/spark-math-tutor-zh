@@ -93,7 +93,7 @@ def training_batch(classroom, problems, answers, meta):
         os.replace(staging.name, manifest)
     token = CURRENT.set((folder, {id(engine): role for role, engine in engines.items()}, Counter()))
     try:
-        yield
+        yield folder.name
     finally:
         CURRENT.reset(token)
 

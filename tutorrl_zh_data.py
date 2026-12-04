@@ -16,7 +16,7 @@ from prepare_scale_math import file_hash
 from tutorrl_zh_bank import BANK_NAME, build
 from spark_tutor.data import scalar
 from spark_tutor.io import rows, write_rows
-from src.utils.answers import check_equal
+from src.utils.answers import literal_match
 from tutorrl_zh_fast import fast_results, monitored_results
 from tutorrl_zh_screen import (
     generate_batches,
@@ -319,7 +319,7 @@ def screen(
         generated_attempts = 0
         for result in results:
             for row_id, values, generated in result:
-                hits = sum(check_equal(v, lookup[row_id]["answer"]) for v in values)
+                hits = sum(literal_match(v, lookup[row_id]["answer"]) for v in values)
                 if len(values) != 64 and not (
                     fast and len(values) == 48 and hits >= 39
                 ):
@@ -438,7 +438,7 @@ def screen(
                     formatting["no_boxed_answer"] += 1
                 elif (
                     len(value) <= 128
-                    and not check_equal(value, gold)
+                    and not literal_match(value, gold)
                     and scalar(value) == target
                 ):
                     formatting["numeric_match_but_string_mismatch"] += 1

@@ -174,6 +174,11 @@ def main(cfg: RLModelTrainingConfig):
         train_dataset=train_dataset,
         processing_class=tokenizer,
     )
+    if os.environ.get("SPARK_OFFLINE_C_ARCHIVE"):
+        if logging_config.wandb_run_name != "spark_grpo_zero" or trainer.num_nodes != 1:
+            raise ValueError("Archived training is only configured for single-host B")
+        trainer.replay_generation = cfg.generation
+        trainer.replay_split = (Path(logging_config.save_dir) / "evaluated-train.sha256").read_text().strip()
     configure_formal_zero_retry(trainer)
 
     last_ckpt = None

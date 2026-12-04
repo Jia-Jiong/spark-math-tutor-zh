@@ -1181,25 +1181,18 @@ class Classroom:
         )
 
     def get_conversation_by_text(self, text: str):
-        conversations = self.conversation_sets[-1]
-        max_messages_overlap = 0
-        conversation = None
-        for conv in conversations:
-            trainable_representation = conv.get_trainable_representation()
-            messages_overlap = sum(
-                [
-                    len(message["content"])
-                    for message in trainable_representation
-                    if message["content"] in text
-                ]
-            )
-            if messages_overlap > max_messages_overlap:
-                max_messages_overlap = messages_overlap
-                conversation = conv
+        from src.utils.spark_template import is_spark
 
-        if max_messages_overlap == 0:
-            raise ValueError("No conversation found")
-        return conversation
+        matches = []
+        for conv in self.conversation_sets[-1]:
+            tokenizer = conv.tokenizer
+            options = {"enable_thinking": False} if is_spark(tokenizer) else {}
+            tokens = tokenizer.apply_chat_template(conv.get_trainable_representation(), tokenize=True, **options)
+            if tokenizer.decode(tokens, skip_special_tokens=False) == text:
+                matches.append(conv)
+        if len(matches) != 1:
+            raise ValueError("Transcript has no unique exact match; supply trajectory_ids")
+        return matches[0]
 
     def get_end_rm_reward(self, conversation: Conversation):
         import os

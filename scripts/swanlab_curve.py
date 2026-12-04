@@ -134,6 +134,7 @@ def main():
     while not sdk.cmd_utils.get_nrc_path(save="root").is_file() and not os.getenv("SWANLAB_API_KEY"):
         time.sleep(10)
     group = "C" if args.arm == "spark_tutorrl" else "B"
+    offline = bool(os.environ.get("SPARK_OFFLINE_C_ARCHIVE"))
     split = manifest.read_text().strip()
     # Each formal run directory owns its identity, even if a later experiment reuses the split.
     logdir = code.parent / "swanlog"
@@ -143,11 +144,12 @@ def main():
         import uuid
         id_file.write_text(uuid.uuid4().hex[:16])
     run = swanlab.init(
-        workspace="Jia-Jiong", project="TutorSpark", name=group + "-" + args.arm,
+        workspace="Jia-Jiong", project="TutorSpark", name=group + ("-offline-C-replay" if offline else "-" + args.arm),
         id=id_file.read_text().strip(), resume="allow", mode="online", on_online_error="raise",
         log_dir=str(logdir), job_type="GRPO",
         config=dict(arm=group, teacher="Spark-X2.6-4B", student="Qwen3.5-2B",
-                    judge="Qwen2.5-14B-Instruct-AWQ", train_sha256=split,
+                    judge="none" if group == "B" else "Qwen2.5-14B-Instruct-AWQ", train_sha256=split,
+                    classroom_source="cached-C" if offline else "online",
                     problems_per_batch=16, rollouts_per_problem=8, max_steps=300,
                     rejection_penalty=0.75 if group == "C" else 0.0),
     )

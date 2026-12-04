@@ -9,7 +9,7 @@ import os
 from queue import Empty
 import traceback
 
-from src.utils.answers import check_equal, extract_answer
+from src.utils.answers import literal_match, extract_answer
 from tutorrl_zh_screen import row_seed, visible_devices
 
 
@@ -43,7 +43,7 @@ async def screen_question(row, engine, tokenizer, template):
         for sample in final.outputs:
             answers.append(extract_answer(sample.text))
             tokens += len(sample.token_ids)
-        if offset == 0 and sum(check_equal(a, gold) for a in answers) >= 39:
+        if offset == 0 and sum(literal_match(a, gold) for a in answers) >= 39:
             break
     return row_id, answers, tokens
 

@@ -3,14 +3,16 @@ import wandb
 import hydra
 import uvicorn
 import threading
+from uuid import uuid4
 from typing import List
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from dotenv import load_dotenv
 from omegaconf import OmegaConf
 from hydra.core.config_store import ConfigStore
 from src.classroom import Classroom, Conversation
 from src.vllm.rollout_cache import training_batch
+from src.utils.trajectory_ids import index_trajectories, resolve_trajectories
 from config.train_rl_model import RLModelTrainingConfig
 from src.utils.utils import init_logger
 
@@ -22,6 +24,7 @@ warnings.filterwarnings("ignore")
 load_dotenv()
 
 lock = threading.Lock()
+trajectory_index = {}
 
 cs = ConfigStore.instance()
 cs.store(name="config", node=RLModelTrainingConfig)
@@ -35,24 +38,29 @@ class ConversationSampleRequest(BaseModel):
     problems: List[str]
     answers: List[str]
     meta: dict = {}
+    include_trajectory_ids: bool = False
 
 
 class RewardRequest(BaseModel):
-    conversations: list[str]
+    conversations: list[str] | None = None
+    trajectory_ids: list[str] | None = None
 
 
 @app.post("/sample_conversations")
 def sample_conversations(request: ConversationSampleRequest):
-    global classroom, config
+    global classroom, config, trajectory_index
 
     problems = request.problems
     answers = request.answers
     meta = request.meta
     conversations = None
-    with lock, training_batch(classroom, problems, answers, meta):
+    with lock, training_batch(classroom, problems, answers, meta) as batch_key:
         conversations = classroom.sample_conversations(
             problems=problems, answers=answers, meta=meta
         )
+
+        index = index_trajectories(batch_key or uuid4().hex, conversations)
+        trajectory_index = index
 
     if config.logging.wandb:
         df_table = classroom.to_pd_latest()
@@ -81,47 +89,47 @@ def sample_conversations(request: ConversationSampleRequest):
             }
         )
 
+    if request.include_trajectory_ids:
+        return [{"trajectory_id": uid, "messages": c.get_trainable_representation()} for uid, c in index.items()]
     return [c.get_trainable_representation() for c in conversations]
+
+
+def requested_rewards(request, score):
+    with lock:
+        if request.trajectory_ids is not None:
+            try:
+                conversations = resolve_trajectories(trajectory_index, request.trajectory_ids)
+            except KeyError as exc:
+                raise HTTPException(409, "Unknown or expired classroom trajectory ID") from exc
+        elif request.conversations is not None:
+            # Older clients may only submit the decoded transcript.
+            try:
+                conversations = [classroom.get_conversation_by_text(t) for t in request.conversations]
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        else:
+            raise HTTPException(422, "Supply trajectory_ids")
+        return [score(c) for c in conversations]
 
 
 @app.post("/get_end_rm_reward")
 def get_end_rm_reward(request: RewardRequest):
-    global classroom
-    conversations: list[Conversation] = [
-        classroom.get_conversation_by_text(c) for c in request.conversations
-    ]
-    rewards = [classroom.get_end_rm_reward(c) for c in conversations]
-    return rewards
+    return requested_rewards(request, classroom.get_end_rm_reward)
 
 
 @app.post("/get_thinking_reward")
 def get_thinking_reward(request: RewardRequest):
-    global classroom
-    conversations: list[Conversation] = [
-        classroom.get_conversation_by_text(c) for c in request.conversations
-    ]
-    rewards = [classroom.get_thinking_reward(c) for c in conversations]
-    return rewards
+    return requested_rewards(request, classroom.get_thinking_reward)
 
 
 @app.post("/get_end_of_conversation_reward")
 def get_end_of_conversation_reward(request: RewardRequest):
-    global classroom
-    conversations: list[Conversation] = [
-        classroom.get_conversation_by_text(c) for c in request.conversations
-    ]
-    rewards = [classroom.get_end_of_conversation_reward(c) for c in conversations]
-    return rewards
+    return requested_rewards(request, classroom.get_end_of_conversation_reward)
 
 
 @app.post("/get_length_reward")
 def get_length_reward(request: RewardRequest):
-    global classroom
-    conversations: list[Conversation] = [
-        classroom.get_conversation_by_text(c) for c in request.conversations
-    ]
-    rewards = [classroom.get_length_reward(c) for c in conversations]
-    return rewards
+    return requested_rewards(request, classroom.get_length_reward)
 
 
 @app.get("/wait_batch")
